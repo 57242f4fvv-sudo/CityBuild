@@ -1,7 +1,6 @@
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
-  user-select: none;
 }
 
 html, body {
@@ -10,64 +9,69 @@ html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #14181f;
-  color: #e6edf3;
+  background: #18202c;
+  color: #f1f5f9;
   font-family: system-ui, -apple-system, sans-serif;
 }
 
 #gameCanvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
   display: block;
-  width: 100%;
-  height: 100%;
-  touch-action: none;
+  z-index: 1;
 }
 
 #hud {
   position: fixed;
-  top: 10px;
-  left: 10px;
-  right: 10px;
-  pointer-events: none;
+  top: 8px;
+  left: 8px;
+  right: 8px;
   z-index: 10;
+  pointer-events: none;
 }
 
 #debugPanel {
-  background: rgba(20, 24, 31, 0.88);
-  border: 1px solid #2d3643;
+  pointer-events: auto;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.35);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 8px 10px;
   font-size: 13px;
-  line-height: 1.45;
-}
-#bottomBar {
-  position: fixed;
-  left: 8px;
-  right: 8px;
-  bottom: 12px;
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  padding: 8px;
-  background: rgba(20, 24, 31, 0.92);
-  border: 1px solid #2d3643;
-  border-radius: 12px;
-  z-index: 20;
 }
 
-.ui-btn {
-  flex: 0 0 auto;
-  background: #222936;
-  color: #e6edf3;
-  border: 1px solid #374151;
-  border-radius: 8px;
-  padding: 10px 12px;
-  font-size: 13px;
-  font-weight: 600;
+.hud-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.hud-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.build-btn, .speed-btn {
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
   cursor: pointer;
 }
 
-.ui-btn.active {
+.active-btn {
   background: #2563eb;
-  border-color: #60a5fa;
-  color: #ffffff;
+  border-color: #93c5fd;
+  font-weight: 700;
+}
+
+.hud-hint {
+  font-size: 11px;
+  opacity: 0.8;
 }
