@@ -1,5 +1,7 @@
 import { GameRegistry, TILE_SIZE_PX } from './core/registry.js';
 import { GameEngine } from './core/engine.js';
+import { UtilitySystem } from './core/utilities.js';
+import { EconomySystem } from './core/economy.js';
 
 const STARTER_CONTENT = {
   id: 'starter_pack',
@@ -19,7 +21,7 @@ const STARTER_CONTENT = {
       residentUpkeep: 1.5,
       residentIncome: 6,
       color: '#5fa8d3',
-      perResidentNeeds: { water: 12, electricity: 4, sewage: 10, internet: 2 }
+      perResidentNeeds: { water: 120, electricity: 4, sewage: 100, internet: 15 }
     },
     {
       name: 'Водонапорная башня',
@@ -28,7 +30,7 @@ const STARTER_CONTENT = {
       cost: 600,
       upkeep: 15,
       color: '#3b82f6',
-      supply: { water: 2500 },
+      supply: { water: 5000 },
       needs: { electricity: 40 }
     },
     {
@@ -69,13 +71,43 @@ const STARTER_CONTENT = {
 };
 
 function createBootWorld(width = 64, height = 64) {
-  return {
+  const grid = new Array(width * height).fill(null);
+  const world = {
     width,
     height,
     tileSize: TILE_SIZE_PX,
     buildings: [],
-    nextUid: 1
+    nextUid: 1,
+    getBuildingAt(x, y) {
+      if (x < 0 || y < 0 || x >= this.width || y >= this.height) return null;
+      return grid[y * this.width + x] || null;
+    },
+    placeBuilding(def, tileX, tileY) {
+      if (tileX < 0 || tileY < 0 || tileX + def.width > this.width || tileY + def.height > this.height) {
+        return { ok: false, reason: 'Выход за границы карты' };
+      }
+      for (const c of def.cells) {
+        const gx = tileX + c.x;
+        const gy = tileY + c.y;
+        if (grid[gy * this.width + gx]) {
+          return { ok: false, reason: 'Клетки уже заняты' };
+        }
+      }
+      const inst = {
+        uid: this.nextUid++,
+        defId: def.id,
+        x: tileX,
+        y: tileY,
+        cells: def.cells.map(c => ({ x: c.x, y: c.y }))
+      };
+      for (const c of inst.cells) {
+        grid[(inst.y + c.y) * this.width + (inst.x + c.x)] = inst;
+      }
+      this.buildings.push(inst);
+      return { ok: true, building: inst };
+    }
   };
+  return world;
 }
 
 function bootstrap() {
@@ -90,7 +122,11 @@ function bootstrap() {
     const engine = new GameEngine();
     engine.setSpeed(1);
 
+    const utilities = new UtilitySystem(world.width, world.height);
+    const economy = new EconomySystem(50000);
+
     let selectedDefId = GameRegistry.getAllBuildings()[0]?.id || null;
+    let statusMessage = '';
     const camera = { x: 0, y: 0, zoom: 2 };
 
     function resizeCanvas() {
@@ -101,13 +137,22 @@ function bootstrap() {
     window.addEventListener('resize', resizeCanvas);
     resizeCanvas();
 
-    function getTotalResidents() {
+    function getLivePopulation() {
       let pop = 0;
       for (const inst of world.buildings) {
         const def = GameRegistry.getBuilding(inst.defId);
-        if (def && def.residents) pop += def.residents;
+        const st = utilities.getOrCreateBuildingState(inst.uid, def);
+        if (st.status !== 'closed') {
+          pop += st.currentResidents || 0;
+        }
       }
       return pop;
+    }
+
+    function runDailySimulation() {
+      utilities.evaluateDay(world);
+      economy.evaluateDay(world, utilities, world);
+      renderHUD();
     }
 
     function renderHUD() {
@@ -115,10 +160,14 @@ function bootstrap() {
       const typesCount = GameRegistry.getAllBuildings().length;
       const resCount = GameRegistry.getAllResources().length;
       const builtCount = world.buildings.length;
-      const residents = getTotalResidents();
+      const residents = getLivePopulation();
       const dateStr = typeof engine.getDateLabel === 'function'
         ? engine.getDateLabel()
         : `День ${engine.day ?? 1}`;
+
+      const delta = economy.lastDailyDelta || 0;
+      const deltaSign = delta >= 0 ? '+' : '';
+      const deltaColor = delta >= 0 ? '#4ade80' : '#f87171';
 
       const buttonsHtml = GameRegistry.getAllBuildings()
         .map(b => {
@@ -136,16 +185,21 @@ function bootstrap() {
         })
         .join('');
 
+      const msgHtml = statusMessage
+        ? `<div class="hud-hint" style="color:#fbbf24;">${statusMessage}</div>`
+        : `<div class="hud-hint">Тап по карте — поставить здание · Спишутся деньги за стройку и пойдёт дневной баланс</div>`;
+
       debugPanel.innerHTML = `
         <div class="hud-top">
+          <span><strong>$${Math.floor(economy.money).toLocaleString('ru-RU')}</strong> <small style="color:${deltaColor};">(${deltaSign}$${delta}/сут)</small></span>
           <span><strong>${dateStr}</strong></span>
-          <span>Построено: <strong>${builtCount}</strong></span>
           <span>Жителей: <strong>${residents}</strong></span>
-          <span>Типов: ${typesCount} / Рес: ${resCount}</span>
+          <span>Радость: <strong>${utilities.cityHappiness}%</strong></span>
+          <span>Зданий: <strong>${builtCount}</strong> (${typesCount} тип. / ${resCount} рес.)</span>
         </div>
         <div class="hud-row">${speedHtml}</div>
         <div class="hud-row">${buttonsHtml}</div>
-        <div class="hud-hint">Тап по карте — поставить выбранное здание</div>
+        ${msgHtml}
       `;
     }
 
@@ -159,6 +213,7 @@ function bootstrap() {
         const buildBtn = e.target.closest('button[data-def-id]');
         if (buildBtn) {
           selectedDefId = buildBtn.dataset.defId;
+          statusMessage = '';
           renderHUD();
           return;
         }
@@ -176,26 +231,32 @@ function bootstrap() {
         const def = GameRegistry.getBuilding(selectedDefId);
         if (!def) return;
 
+        if (economy.money < def.cost) {
+          statusMessage = `Не хватает денег на «${def.name}» (нужно $${def.cost})`;
+          renderHUD();
+          return;
+        }
+
         const rect = canvas.getBoundingClientRect();
         const scale = TILE_SIZE_PX * camera.zoom;
         const tileX = Math.floor((e.clientX - rect.left + camera.x) / scale);
         const tileY = Math.floor((e.clientY - rect.top + camera.y) / scale);
 
-        if (tileX < 0 || tileY < 0 || tileX + def.width > world.width || tileY + def.height > world.height) {
+        const placed = world.placeBuilding(def, tileX, tileY);
+        if (!placed.ok) {
+          statusMessage = placed.reason;
+          renderHUD();
           return;
         }
 
-        world.buildings.push({
-          uid: world.nextUid++,
-          defId: def.id,
-          x: tileX,
-          y: tileY
-        });
+        economy.money -= def.cost;
+        utilities.getOrCreateBuildingState(placed.building.uid, def);
+        statusMessage = '';
         renderHUD();
       });
     }
 
-    engine.on('onDay', () => renderHUD());
+    engine.on('onDay', () => runDailySimulation());
     GameRegistry.onChange(() => renderHUD());
     renderHUD();
 
@@ -230,10 +291,22 @@ function bootstrap() {
         for (const inst of world.buildings) {
           const def = GameRegistry.getBuilding(inst.defId);
           if (!def) continue;
+          const st = utilities.getOrCreateBuildingState(inst.uid, def);
           ctx.fillStyle = def.color || '#7c8aa6';
           ctx.fillRect(inst.x * scale, inst.y * scale, def.width * scale, def.height * scale);
-          ctx.strokeStyle = '#ffffff';
+
+          if (st.status === 'half') {
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 2;
+          } else if (st.status === 'closed') {
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = 2;
+          } else {
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1;
+          }
           ctx.strokeRect(inst.x * scale, inst.y * scale, def.width * scale, def.height * scale);
+          ctx.lineWidth = 1;
         }
       }
 
@@ -241,7 +314,7 @@ function bootstrap() {
     }
 
     requestAnimationFrame(frame);
-    window.CityBuild = { registry: GameRegistry, engine, world };
+    window.CityBuild = { registry: GameRegistry, engine, utilities, economy, world };
   } catch (err) {
     console.error(err);
     if (debugPanel) {
