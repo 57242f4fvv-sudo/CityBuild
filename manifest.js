@@ -1,7 +1,6 @@
 import { GameRegistry, TILE_SIZE_PX } from './core/registry.js';
 import { GameEngine } from './core/engine.js';
 
-// 1. Базовый стартовый контент (в будущем легко дополнять отдельными файлами-плагинами)
 const STARTER_CONTENT = {
   id: 'starter_pack',
   name: 'Базовый городской набор',
@@ -69,7 +68,6 @@ const STARTER_CONTENT = {
   ]
 };
 
-// 2. Минимальный каркас карты/мира, чтобы запуск работал сразу даже до подключения полных map.js / worldgen.js
 function createBootWorld(width = 64, height = 64) {
   return {
     width,
@@ -80,7 +78,6 @@ function createBootWorld(width = 64, height = 64) {
   };
 }
 
-// 3. Точка входа: снимает экран "Загрузка реестра...", запускает цикл и связывает UI с реестром
 function bootstrap() {
   const debugPanel = document.getElementById('debugPanel');
   const canvas = document.getElementById('gameCanvas');
@@ -90,9 +87,10 @@ function bootstrap() {
     GameRegistry.registerPlugin(STARTER_CONTENT);
 
     const world = createBootWorld(64, 64);
-    const engine = new GameEngine({ map: world });
-    let selectedDefId = GameRegistry.getAllBuildings()[0]?.id || null;
+    const engine = new GameEngine();
+    engine.setSpeed(1);
 
+    let selectedDefId = GameRegistry.getAllBuildings()[0]?.id || null;
     const camera = { x: 0, y: 0, zoom: 2 };
 
     function resizeCanvas() {
@@ -103,30 +101,72 @@ function bootstrap() {
     window.addEventListener('resize', resizeCanvas);
     resizeCanvas();
 
+    function getTotalResidents() {
+      let pop = 0;
+      for (const inst of world.buildings) {
+        const def = GameRegistry.getBuilding(inst.defId);
+        if (def && def.residents) pop += def.residents;
+      }
+      return pop;
+    }
+
     function renderHUD() {
       if (!debugPanel) return;
-      const buildings = GameRegistry.getAllBuildings();
-      const dateStr = engine.getFormattedDate ? engine.getFormattedDate() : `День ${engine.day ?? 1}`;
-      const buttonsHtml = buildings
+      const typesCount = GameRegistry.getAllBuildings().length;
+      const resCount = GameRegistry.getAllResources().length;
+      const builtCount = world.buildings.length;
+      const residents = getTotalResidents();
+      const dateStr = typeof engine.getDateLabel === 'function'
+        ? engine.getDateLabel()
+        : `День ${engine.day ?? 1}`;
+
+      const buttonsHtml = GameRegistry.getAllBuildings()
         .map(b => {
-          const active = b.id === selectedDefId ? 'font-weight:bold;outline:2px solid #fff;' : '';
-          return `<button data-def-id="${b.id}" style="margin:2px;padding:4px 6px;cursor:pointer;${active}">${b.name} ($${b.cost})</button>`;
+          const active = b.id === selectedDefId ? 'active-btn' : '';
+          return `<button type="button" class="build-btn ${active}" data-def-id="${b.id}">${b.name} ($${b.cost})</button>`;
+        })
+        .join('');
+
+      const speeds = [0, 1, 2, 3, 5];
+      const speedHtml = speeds
+        .map(sp => {
+          const label = sp === 0 ? 'II' : `${sp}x`;
+          const active = engine.speed === sp ? 'active-btn' : '';
+          return `<button type="button" class="speed-btn ${active}" data-speed="${sp}">${label}</button>`;
         })
         .join('');
 
       debugPanel.innerHTML = `
-        <div><strong>Реестр готов:</strong> построек ${buildings.length}, ресурсов ${GameRegistry.getAllResources().length} | ${dateStr}</div>
-        <div style="margin-top:6px;">${buttonsHtml}</div>
-        <div style="margin-top:4px;font-size:12px;opacity:0.85;">Клик по карте — построить выбранное здание из реестра</div>
+        <div class="hud-top">
+          <span><strong>${dateStr}</strong></span>
+          <span>Построено: <strong>${builtCount}</strong></span>
+          <span>Жителей: <strong>${residents}</strong></span>
+          <span>Типов: ${typesCount} / Рес: ${resCount}</span>
+        </div>
+        <div class="hud-row">${speedHtml}</div>
+        <div class="hud-row">${buttonsHtml}</div>
+        <div class="hud-hint">Тап по карте — поставить выбранное здание</div>
       `;
     }
 
     if (debugPanel) {
+      debugPanel.addEventListener('pointerdown', e => {
+        e.stopPropagation();
+      });
+
       debugPanel.addEventListener('click', e => {
-        const btn = e.target.closest('button[data-def-id]');
-        if (!btn) return;
-        selectedDefId = btn.dataset.defId;
-        renderHUD();
+        e.stopPropagation();
+        const buildBtn = e.target.closest('button[data-def-id]');
+        if (buildBtn) {
+          selectedDefId = buildBtn.dataset.defId;
+          renderHUD();
+          return;
+        }
+        const speedBtn = e.target.closest('button[data-speed]');
+        if (speedBtn) {
+          engine.setSpeed(Number(speedBtn.dataset.speed));
+          renderHUD();
+        }
       });
     }
 
@@ -151,20 +191,20 @@ function bootstrap() {
           x: tileX,
           y: tileY
         });
+        renderHUD();
       });
     }
 
+    engine.on('onDay', () => renderHUD());
     GameRegistry.onChange(() => renderHUD());
     renderHUD();
 
     let lastTime = performance.now();
     function frame(now) {
-      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      const dt = (now - lastTime) / 1000;
       lastTime = now;
 
-      if (typeof engine.update === 'function') {
-        engine.update(dt);
-      }
+      engine.update(dt);
 
       if (ctx && canvas) {
         ctx.fillStyle = '#18202c';
@@ -201,8 +241,6 @@ function bootstrap() {
     }
 
     requestAnimationFrame(frame);
-
-    // Делаем доступным в window для быстрого теста и подключения плагинов
     window.CityBuild = { registry: GameRegistry, engine, world };
   } catch (err) {
     console.error(err);
