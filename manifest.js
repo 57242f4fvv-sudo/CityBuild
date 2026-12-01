@@ -1,94 +1,109 @@
+import { GameEngine } from './core/engine.js';
+import { UtilitySystem, NEED_UNITS, TILE_SIZE_PX } from './core/utilities.js';
+import { EconomySystem } from './core/economy.js';
 import { GameRegistry } from './core/registry.js';
-import { GameMap } from './core/map.js';
-import { WorldGen } from './core/worldgen.js';
-import { SaveSystem } from './core/save.js';
-import { GameUI } from './core/ui.js';
 
-// Базовый контент
-import './content/needs.js';
-import './content/world_presets/plains.js';
-import './content/buildings/panel_house.js';
+export class GameApp {
+  constructor({ map, world, saveSystem }) {
+    this.map = map;
+    this.world = world;
+    this.saveSystem = saveSystem;
 
-// Плагины
-// import './plugins/airport.js';
+    this.engine = new GameEngine();
+    this.utilities = new UtilitySystem(map.width, map.height);
+    this.economy = new EconomySystem(50000);
 
-const canvas = document.getElementById('gameCanvas');
-const panel = document.getElementById('debugPanel');
+    // Активный скрытый слой для просмотра/прокладки: null | 'water' | 'electricity' | 'sewage' | 'internet' | 'metro'
+    this.activeOverlayLayer = null;
+    this.selectedBuildingUid = null;
 
-const preset = GameRegistry.getWorldPreset('plains') || { width: 64, height: 64 };
-const saved = SaveSystem.loadLocal();
+    // Суточный цикл симуляции
+    this.engine.on('onDay', () => {
+      this.utilities.evaluateDay(this.map);
+      this.economy.evaluateDay(this.map, this.utilities, this.world);
+      this.onHudUpdate?.(this.getHudSnapshot());
+    });
+  }
 
-let world = saved
-  ? { width: saved.width, height: saved.height, seed: saved.seed, tiles: saved.tiles }
-  : WorldGen.generate(preset);
+  setOverlayLayer(layerName) {
+    this.activeOverlayLayer = layerName || null;
+  }
 
-const map = new GameMap(canvas, world.width, world.height);
-map.setMapData(world.width, world.height, world.tiles, saved?.buildings || []);
-
-let statusText = saved ? 'Загружено автосохранение' : 'Тапни по клетке';
-
-function updateHud() {
-  if (!panel) return;
-  panel.innerHTML = [
-    `<b>Seed: ${world.seed}</b> | Зданий на карте: ${map.buildings.length}`,
-    statusText
-  ].join('<br>');
-}
-
-map.onTileTap = ({ tx, ty }) => {
-  if (map.buildMode) {
-    const placed = map.placeBuilding(map.buildMode.defId, tx, ty, map.buildMode.rotation);
-    if (placed) {
-      SaveSystem.saveLocal(world, map);
-      statusText = `Построено в (${tx}, ${ty}) и сохранено`;
-    } else {
-      statusText = `Нельзя построить в (${tx}, ${ty})`;
+  // Нажатие на клетку карты (в координатах сетки; 1 клетка = 8 px)
+  handleCellTap(tileX, tileY) {
+    if (this.activeOverlayLayer) {
+      const current = this.utilities.hasNetworkCell(this.activeOverlayLayer, tileX, tileY);
+      this.utilities.setNetworkCell(this.activeOverlayLayer, tileX, tileY, current ? 0 : 1);
+      return { action: 'toggle_network', layer: this.activeOverlayLayer, x: tileX, y: tileY };
     }
-  } else if (map.bulldozeMode) {
-    const removed = map.removeBuildingAt(tx, ty);
-    if (removed) {
-      SaveSystem.saveLocal(world, map);
-      statusText = `Здание снесено (${tx}, ${ty})`;
-    } else {
-      statusText = `Нечего сносить в (${tx}, ${ty})`;
+
+    const building = this.map.getBuildingAt(tileX, tileY);
+    if (!building) {
+      this.selectedBuildingUid = null;
+      return { action: 'deselect' };
     }
-  } else {
-    const b = map.getBuildingAt(tx, ty);
-    if (b) {
-      const def = GameRegistry.getBuilding(b.defId);
-      statusText = `Здание: ${def?.name || b.defId} (${b.x}, ${b.y})`;
-    } else {
-      const tileType = world.tiles[ty * world.width + tx];
-      statusText = `Клетка: (${tx}, ${ty}), тип: ${tileType}`;
+
+    this.selectedBuildingUid = building.uid;
+    const stats = this.economy.getBuildingStats(building, this.utilities, { world: this.world });
+    return { action: 'inspect', stats };
+  }
+
+  // Отрисовка оверлея скрытых слоёв и затемнения закрытых зданий
+  renderOverlays(ctx, camera) {
+    const colors = {
+      water: 'rgba(0, 160, 255, 0.55)',
+      electricity: 'rgba(255, 215, 0, 0.55)',
+      sewage: 'rgba(139, 90, 43, 0.55)',
+      internet: 'rgba(170, 80, 255, 0.55)',
+      metro: 'rgba(255, 70, 70, 0.5)'
+    };
+
+    // 1. Затемнение закрытых зданий (30 дней без сетей)
+    for (const b of this.map.buildings) {
+      const st = this.utilities.getOrCreateBuildingState(b.uid);
+      if (st.status !== 'closed') continue;
+      ctx.fillStyle = 'rgba(15, 15, 20, 0.65)';
+      const cells = b.cells?.length ? b.cells : [{ x: 0, y: 0 }];
+      for (const c of cells) {
+        ctx.fillRect(
+          (b.x + c.x) * TILE_SIZE_PX - camera.x,
+          (b.y + c.y) * TILE_SIZE_PX - camera.y,
+          TILE_SIZE_PX,
+          TILE_SIZE_PX
+        );
+      }
+    }
+
+    // 2. Скрытый слой сетей / метро (виден только при выборе слоя)
+    if (this.activeOverlayLayer && this.utilities.layers[this.activeOverlayLayer]) {
+      ctx.fillStyle = colors[this.activeOverlayLayer] || 'rgba(255,255,255,0.4)';
+      const layer = this.utilities.layers[this.activeOverlayLayer];
+      for (let y = 0; y < this.utilities.height; y++) {
+        for (let x = 0; x < this.utilities.width; x++) {
+          if (layer[y * this.utilities.width + x] === 1) {
+            ctx.fillRect(
+              x * TILE_SIZE_PX - camera.x,
+              y * TILE_SIZE_PX - camera.y,
+              TILE_SIZE_PX,
+              TILE_SIZE_PX
+            );
+          }
+        }
+      }
     }
   }
-  updateHud();
-};
 
-new GameUI(map, {
-  onStatus(msg) {
-    statusText = msg;
-    updateHud();
-  },
-  onSave() {
-    const ok = SaveSystem.saveLocal(world, map);
-    statusText = ok ? 'Сохранено в браузер' : 'Ошибка сохранения';
-    updateHud();
-  },
-  onNewWorld() {
-    world = WorldGen.generate({ ...preset, seed: undefined });
-    map.setMapData(world.width, world.height, world.tiles, []);
-    SaveSystem.saveLocal(world, map);
-    statusText = `Создан новый мир (seed: ${world.seed})`;
-    updateHud();
+  getHudSnapshot() {
+    return {
+      date: this.engine.getDateLabel(),
+      speed: this.engine.speed,
+      money: this.economy.money,
+      dailyDelta: this.economy.lastDailyDelta,
+      population: this.utilities.activePopulation,
+      happiness: this.utilities.cityHappiness,
+      warehouseUsed: this.economy.getWarehouseUsed(),
+      warehouseCapacity: this.economy.getWarehouseCapacity(this.map, this.utilities),
+      needUnits: NEED_UNITS
+    };
   }
-});
-
-updateHud();
-
-function loop() {
-  map.render();
-  requestAnimationFrame(loop);
 }
-
-loop();
