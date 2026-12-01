@@ -39,3 +39,35 @@ html, body {
   font-size: 13px;
   line-height: 1.45;
 }
+#bottomBar {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: 12px;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 8px;
+  background: rgba(20, 24, 31, 0.92);
+  border: 1px solid #2d3643;
+  border-radius: 12px;
+  z-index: 20;
+}
+
+.ui-btn {
+  flex: 0 0 auto;
+  background: #222936;
+  color: #e6edf3;
+  border: 1px solid #374151;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ui-btn.active {
+  background: #2563eb;
+  border-color: #60a5fa;
+  color: #ffffff;
+}
