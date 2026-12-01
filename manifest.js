@@ -1,109 +1,215 @@
+import { GameRegistry, TILE_SIZE_PX } from './core/registry.js';
 import { GameEngine } from './core/engine.js';
-import { UtilitySystem, NEED_UNITS, TILE_SIZE_PX } from './core/utilities.js';
-import { EconomySystem } from './core/economy.js';
-import { GameRegistry } from './core/registry.js';
 
-export class GameApp {
-  constructor({ map, world, saveSystem }) {
-    this.map = map;
-    this.world = world;
-    this.saveSystem = saveSystem;
+// 1. Базовый стартовый контент (в будущем легко дополнять отдельными файлами-плагинами)
+const STARTER_CONTENT = {
+  id: 'starter_pack',
+  name: 'Базовый городской набор',
+  resources: [
+    { id: 'iron_ore', name: 'Железная руда', unit: 'т', basePrice: 12, depositType: 'iron', color: '#8b6f5c' },
+    { id: 'iron_ingot', name: 'Железный слиток', unit: 'т', basePrice: 38, isRefined: true, color: '#b8c2cc' }
+  ],
+  buildings: [
+    {
+      name: 'Частный дом',
+      category: 'residential',
+      size: '2x2',
+      cost: 250,
+      residents: 12,
+      houseUpkeep: 4,
+      residentUpkeep: 1.5,
+      residentIncome: 6,
+      color: '#5fa8d3',
+      perResidentNeeds: { water: 12, electricity: 4, sewage: 10, internet: 2 }
+    },
+    {
+      name: 'Водонапорная башня',
+      category: 'utilities',
+      size: '2x2',
+      cost: 600,
+      upkeep: 15,
+      color: '#3b82f6',
+      supply: { water: 2500 },
+      needs: { electricity: 40 }
+    },
+    {
+      name: 'Дизель-генератор',
+      category: 'utilities',
+      size: '2x2',
+      cost: 800,
+      upkeep: 25,
+      color: '#f59e0b',
+      supply: { electricity: 1200 }
+    },
+    {
+      name: 'Сквер',
+      category: 'parks',
+      size: '2x2',
+      cost: 300,
+      upkeep: 8,
+      color: '#22c55e',
+      serviceType: 'parks',
+      parkRadius: 5,
+      needs: { water: 80, electricity: 10 }
+    },
+    {
+      name: 'Станция скорой помощи',
+      category: 'services',
+      size: '3x2',
+      cost: 1800,
+      upkeep: 45,
+      color: '#ef4444',
+      unlockPopulation: 5000,
+      serviceType: 'ambulance',
+      serviceCapacity: 150,
+      radiusBase: 4,
+      radiusFactor: 0.9,
+      needs: { water: 400, electricity: 120, sewage: 300, internet: 40 }
+    }
+  ]
+};
 
-    this.engine = new GameEngine();
-    this.utilities = new UtilitySystem(map.width, map.height);
-    this.economy = new EconomySystem(50000);
+// 2. Минимальный каркас карты/мира, чтобы запуск работал сразу даже до подключения полных map.js / worldgen.js
+function createBootWorld(width = 64, height = 64) {
+  return {
+    width,
+    height,
+    tileSize: TILE_SIZE_PX,
+    buildings: [],
+    nextUid: 1
+  };
+}
 
-    // Активный скрытый слой для просмотра/прокладки: null | 'water' | 'electricity' | 'sewage' | 'internet' | 'metro'
-    this.activeOverlayLayer = null;
-    this.selectedBuildingUid = null;
+// 3. Точка входа: снимает экран "Загрузка реестра...", запускает цикл и связывает UI с реестром
+function bootstrap() {
+  const debugPanel = document.getElementById('debugPanel');
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas ? canvas.getContext('2d') : null;
 
-    // Суточный цикл симуляции
-    this.engine.on('onDay', () => {
-      this.utilities.evaluateDay(this.map);
-      this.economy.evaluateDay(this.map, this.utilities, this.world);
-      this.onHudUpdate?.(this.getHudSnapshot());
-    });
-  }
+  try {
+    GameRegistry.registerPlugin(STARTER_CONTENT);
 
-  setOverlayLayer(layerName) {
-    this.activeOverlayLayer = layerName || null;
-  }
+    const world = createBootWorld(64, 64);
+    const engine = new GameEngine({ map: world });
+    let selectedDefId = GameRegistry.getAllBuildings()[0]?.id || null;
 
-  // Нажатие на клетку карты (в координатах сетки; 1 клетка = 8 px)
-  handleCellTap(tileX, tileY) {
-    if (this.activeOverlayLayer) {
-      const current = this.utilities.hasNetworkCell(this.activeOverlayLayer, tileX, tileY);
-      this.utilities.setNetworkCell(this.activeOverlayLayer, tileX, tileY, current ? 0 : 1);
-      return { action: 'toggle_network', layer: this.activeOverlayLayer, x: tileX, y: tileY };
+    const camera = { x: 0, y: 0, zoom: 2 };
+
+    function resizeCanvas() {
+      if (!canvas) return;
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    function renderHUD() {
+      if (!debugPanel) return;
+      const buildings = GameRegistry.getAllBuildings();
+      const dateStr = engine.getFormattedDate ? engine.getFormattedDate() : `День ${engine.day ?? 1}`;
+      const buttonsHtml = buildings
+        .map(b => {
+          const active = b.id === selectedDefId ? 'font-weight:bold;outline:2px solid #fff;' : '';
+          return `<button data-def-id="${b.id}" style="margin:2px;padding:4px 6px;cursor:pointer;${active}">${b.name} ($${b.cost})</button>`;
+        })
+        .join('');
+
+      debugPanel.innerHTML = `
+        <div><strong>Реестр готов:</strong> построек ${buildings.length}, ресурсов ${GameRegistry.getAllResources().length} | ${dateStr}</div>
+        <div style="margin-top:6px;">${buttonsHtml}</div>
+        <div style="margin-top:4px;font-size:12px;opacity:0.85;">Клик по карте — построить выбранное здание из реестра</div>
+      `;
     }
 
-    const building = this.map.getBuildingAt(tileX, tileY);
-    if (!building) {
-      this.selectedBuildingUid = null;
-      return { action: 'deselect' };
+    if (debugPanel) {
+      debugPanel.addEventListener('click', e => {
+        const btn = e.target.closest('button[data-def-id]');
+        if (!btn) return;
+        selectedDefId = btn.dataset.defId;
+        renderHUD();
+      });
     }
 
-    this.selectedBuildingUid = building.uid;
-    const stats = this.economy.getBuildingStats(building, this.utilities, { world: this.world });
-    return { action: 'inspect', stats };
-  }
+    if (canvas) {
+      canvas.addEventListener('click', e => {
+        if (!selectedDefId) return;
+        const def = GameRegistry.getBuilding(selectedDefId);
+        if (!def) return;
 
-  // Отрисовка оверлея скрытых слоёв и затемнения закрытых зданий
-  renderOverlays(ctx, camera) {
-    const colors = {
-      water: 'rgba(0, 160, 255, 0.55)',
-      electricity: 'rgba(255, 215, 0, 0.55)',
-      sewage: 'rgba(139, 90, 43, 0.55)',
-      internet: 'rgba(170, 80, 255, 0.55)',
-      metro: 'rgba(255, 70, 70, 0.5)'
-    };
+        const rect = canvas.getBoundingClientRect();
+        const scale = TILE_SIZE_PX * camera.zoom;
+        const tileX = Math.floor((e.clientX - rect.left + camera.x) / scale);
+        const tileY = Math.floor((e.clientY - rect.top + camera.y) / scale);
 
-    // 1. Затемнение закрытых зданий (30 дней без сетей)
-    for (const b of this.map.buildings) {
-      const st = this.utilities.getOrCreateBuildingState(b.uid);
-      if (st.status !== 'closed') continue;
-      ctx.fillStyle = 'rgba(15, 15, 20, 0.65)';
-      const cells = b.cells?.length ? b.cells : [{ x: 0, y: 0 }];
-      for (const c of cells) {
-        ctx.fillRect(
-          (b.x + c.x) * TILE_SIZE_PX - camera.x,
-          (b.y + c.y) * TILE_SIZE_PX - camera.y,
-          TILE_SIZE_PX,
-          TILE_SIZE_PX
-        );
+        if (tileX < 0 || tileY < 0 || tileX + def.width > world.width || tileY + def.height > world.height) {
+          return;
+        }
+
+        world.buildings.push({
+          uid: world.nextUid++,
+          defId: def.id,
+          x: tileX,
+          y: tileY
+        });
+      });
+    }
+
+    GameRegistry.onChange(() => renderHUD());
+    renderHUD();
+
+    let lastTime = performance.now();
+    function frame(now) {
+      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+
+      if (typeof engine.update === 'function') {
+        engine.update(dt);
       }
-    }
 
-    // 2. Скрытый слой сетей / метро (виден только при выборе слоя)
-    if (this.activeOverlayLayer && this.utilities.layers[this.activeOverlayLayer]) {
-      ctx.fillStyle = colors[this.activeOverlayLayer] || 'rgba(255,255,255,0.4)';
-      const layer = this.utilities.layers[this.activeOverlayLayer];
-      for (let y = 0; y < this.utilities.height; y++) {
-        for (let x = 0; x < this.utilities.width; x++) {
-          if (layer[y * this.utilities.width + x] === 1) {
-            ctx.fillRect(
-              x * TILE_SIZE_PX - camera.x,
-              y * TILE_SIZE_PX - camera.y,
-              TILE_SIZE_PX,
-              TILE_SIZE_PX
-            );
-          }
+      if (ctx && canvas) {
+        ctx.fillStyle = '#18202c';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        const scale = TILE_SIZE_PX * camera.zoom;
+        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+        ctx.lineWidth = 1;
+
+        for (let x = 0; x <= world.width; x++) {
+          ctx.beginPath();
+          ctx.moveTo(x * scale, 0);
+          ctx.lineTo(x * scale, world.height * scale);
+          ctx.stroke();
+        }
+        for (let y = 0; y <= world.height; y++) {
+          ctx.beginPath();
+          ctx.moveTo(0, y * scale);
+          ctx.lineTo(world.width * scale, y * scale);
+          ctx.stroke();
+        }
+
+        for (const inst of world.buildings) {
+          const def = GameRegistry.getBuilding(inst.defId);
+          if (!def) continue;
+          ctx.fillStyle = def.color || '#7c8aa6';
+          ctx.fillRect(inst.x * scale, inst.y * scale, def.width * scale, def.height * scale);
+          ctx.strokeStyle = '#ffffff';
+          ctx.strokeRect(inst.x * scale, inst.y * scale, def.width * scale, def.height * scale);
         }
       }
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+
+    // Делаем доступным в window для быстрого теста и подключения плагинов
+    window.CityBuild = { registry: GameRegistry, engine, world };
+  } catch (err) {
+    console.error(err);
+    if (debugPanel) {
+      debugPanel.textContent = `Ошибка запуска: ${err.message}`;
     }
   }
-
-  getHudSnapshot() {
-    return {
-      date: this.engine.getDateLabel(),
-      speed: this.engine.speed,
-      money: this.economy.money,
-      dailyDelta: this.economy.lastDailyDelta,
-      population: this.utilities.activePopulation,
-      happiness: this.utilities.cityHappiness,
-      warehouseUsed: this.economy.getWarehouseUsed(),
-      warehouseCapacity: this.economy.getWarehouseCapacity(this.map, this.utilities),
-      needUnits: NEED_UNITS
-    };
-  }
 }
+
+bootstrap();
