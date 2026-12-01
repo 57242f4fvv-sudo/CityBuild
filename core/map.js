@@ -1,3 +1,42 @@
+import { GameRegistry } from './registry.js';
+
+export function getRotatedCells(def, rotation = 0) {
+  let baseCells = [];
+
+  if (Array.isArray(def.shape) && def.shape.length > 0) {
+    for (let y = 0; y < def.shape.length; y++) {
+      const row = def.shape[y];
+      for (let x = 0; x < row.length; x++) {
+        if (row[x] === '#') {
+          baseCells.push({ x, y });
+        }
+      }
+    }
+  } else {
+    const w = def.size?.w || 1;
+    const h = def.size?.h || 1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        baseCells.push({ x, y });
+      }
+    }
+  }
+
+  const rot = ((rotation % 4) + 4) % 4;
+  if (rot === 0) return baseCells;
+
+  const rotated = baseCells.map(({ x, y }) => {
+    if (rot === 1) return { x: -y, y: x };
+    if (rot === 2) return { x: -x, y: -y };
+    return { x: y, y: -x };
+  });
+
+  // Нормализуем так, чтобы минимальные x и y снова начинались с 0
+  const minX = Math.min(...rotated.map(c => c.x));
+  const minY = Math.min(...rotated.map(c => c.y));
+  return rotated.map(c => ({ x: c.x - minX, y: c.y - minY }));
+}
+
 export class GameMap {
   constructor(canvas, width = 64, height = 64) {
     this.canvas = canvas;
@@ -5,10 +44,11 @@ export class GameMap {
     this.width = width;
     this.height = height;
 
-    // 0 = вода, 1 = берег/песок, 2 = трава, 3 = возвышенность
     this.tiles = new Uint8Array(width * height);
+    this.occupancy = new Int32Array(width * height).fill(-1);
+    this.buildings = [];
+    this.nextUid = 1;
 
-    // Камера: позиция в мировых пикселях (при базовом tileSize = 32)
     this.baseTileSize = 32;
     this.camX = (width * this.baseTileSize) / 2;
     this.camY = (height * this.baseTileSize) / 2;
@@ -16,10 +56,10 @@ export class GameMap {
     this.minZoom = 0.35;
     this.maxZoom = 3.0;
 
-    // Выбранная клетка
     this.hoverTile = null;
+    this.buildMode = null; // { defId, rotation }
+    this.bulldozeMode = false;
 
-    // Состояние тач/пойнтер-жестов
     this.pointers = new Map();
     this.lastPinchDist = null;
     this.lastPanPos = null;
@@ -39,12 +79,78 @@ export class GameMap {
     this.viewHeight = rect.height;
   }
 
-  setMapData(width, height, tiles) {
+  setMapData(width, height, tiles, savedBuildings = []) {
     this.width = width;
     this.height = height;
     this.tiles = tiles;
+    this.occupancy = new Int32Array(width * height).fill(-1);
+    this.buildings = [];
+    this.nextUid = 1;
+
+    for (const b of savedBuildings) {
+      this.placeBuilding(b.defId, b.x, b.y, b.rotation || 0, true);
+    }
+
     this.camX = (width * this.baseTileSize) / 2;
     this.camY = (height * this.baseTileSize) / 2;
+  }
+
+  canPlaceBuilding(defId, originX, originY, rotation = 0) {
+    const def = GameRegistry.getBuilding(defId);
+    if (!def) return false;
+
+    const cells = getRotatedCells(def, rotation);
+    for (const c of cells) {
+      const tx = originX + c.x;
+      const ty = originY + c.y;
+      if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) return false;
+
+      const idx = ty * this.width + tx;
+      if (this.tiles[idx] === 0) return false; // нельзя строить на воде
+      if (this.occupancy[idx] !== -1) return false; // клетка занята
+    }
+    return true;
+  }
+
+  placeBuilding(defId, originX, originY, rotation = 0, force = false) {
+    const def = GameRegistry.getBuilding(defId);
+    if (!def) return null;
+    if (!force && !this.canPlaceBuilding(defId, originX, originY, rotation)) return null;
+
+    const cells = getRotatedCells(def, rotation);
+    const uid = this.nextUid++;
+    const instance = { uid, defId, x: originX, y: originY, rotation, cells };
+
+    for (const c of cells) {
+      const idx = (originY + c.y) * this.width + (originX + c.x);
+      this.occupancy[idx] = uid;
+    }
+
+    this.buildings.push(instance);
+    return instance;
+  }
+
+  removeBuildingAt(tx, ty) {
+    if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) return false;
+    const uid = this.occupancy[ty * this.width + tx];
+    if (uid === -1) return false;
+
+    const index = this.buildings.findIndex(b => b.uid === uid);
+    if (index === -1) return false;
+
+    const [removed] = this.buildings.splice(index, 1);
+    for (const c of removed.cells) {
+      const idx = (removed.y + c.y) * this.width + (removed.x + c.x);
+      this.occupancy[idx] = -1;
+    }
+    return true;
+  }
+
+  getBuildingAt(tx, ty) {
+    if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) return null;
+    const uid = this.occupancy[ty * this.width + tx];
+    if (uid === -1) return null;
+    return this.buildings.find(b => b.uid === uid) || null;
   }
 
   screenToWorld(sx, sy) {
@@ -57,9 +163,7 @@ export class GameMap {
     const { wx, wy } = this.screenToWorld(sx, sy);
     const tx = Math.floor(wx / this.baseTileSize);
     const ty = Math.floor(wy / this.baseTileSize);
-    if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) {
-      return null;
-    }
+    if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) return null;
     return { tx, ty };
   }
 
@@ -78,6 +182,7 @@ export class GameMap {
       this.canvas.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.movedDuringGesture = false;
+      this.hoverTile = this.screenToTile(e.clientX, e.clientY);
 
       if (this.pointers.size === 1) {
         this.lastPanPos = { x: e.clientX, y: e.clientY };
@@ -103,9 +208,7 @@ export class GameMap {
       if (this.pointers.size === 1 && this.lastPanPos) {
         const dx = e.clientX - this.lastPanPos.x;
         const dy = e.clientY - this.lastPanPos.y;
-        if (Math.hypot(dx, dy) > 4) {
-          this.movedDuringGesture = true;
-        }
+        if (Math.hypot(dx, dy) > 4) this.movedDuringGesture = true;
         this.camX -= dx / this.zoom;
         this.camY -= dy / this.zoom;
         this.lastPanPos = { x: e.clientX, y: e.clientY };
@@ -140,12 +243,14 @@ export class GameMap {
     const releasePointer = (e) => {
       const wasTap = !this.movedDuringGesture && this.pointers.size === 1;
       const tapPos = { x: e.clientX, y: e.clientY };
-
       this.pointers.delete(e.pointerId);
 
-      if (wasTap && this.onTileTap) {
+      if (wasTap) {
         const tile = this.screenToTile(tapPos.x, tapPos.y);
-        if (tile) this.onTileTap(tile);
+        if (tile) {
+          this.hoverTile = tile;
+          if (this.onTileTap) this.onTileTap(tile);
+        }
       }
 
       if (this.pointers.size === 1) {
@@ -170,10 +275,10 @@ export class GameMap {
 
   getTileColor(type) {
     switch (type) {
-      case 0: return '#1d4ed8'; // вода
-      case 1: return '#d6b87c'; // песок/берег
-      case 2: return '#3b7a3e'; // трава
-      case 3: return '#5b6470'; // возвышенность
+      case 0: return '#1d4ed8';
+      case 1: return '#d6b87c';
+      case 2: return '#3b7a3e';
+      case 3: return '#5b6470';
       default: return '#2c3540';
     }
   }
@@ -189,8 +294,6 @@ export class GameMap {
     ctx.translate(-this.camX, -this.camY);
 
     const ts = this.baseTileSize;
-
-    // Видимые границы в клетках (чтобы не рисовать то, что за экраном)
     const topLeft = this.screenToWorld(0, 0);
     const botRight = this.screenToWorld(this.viewWidth, this.viewHeight);
 
@@ -213,8 +316,46 @@ export class GameMap {
       }
     }
 
-    if (this.hoverTile) {
-      ctx.strokeStyle = '#ffffff';
+    // Отрисовка построенных зданий
+    for (const b of this.buildings) {
+      const def = GameRegistry.getBuilding(b.defId);
+      if (!def) continue;
+
+      if (typeof def.draw === 'function') {
+        def.draw(ctx, b, ts);
+      } else {
+        ctx.fillStyle = def.color || '#94a3b8';
+        for (const c of b.cells) {
+          ctx.fillRect((b.x + c.x) * ts + 2, (b.y + c.y) * ts + 2, ts - 4, ts - 4);
+        }
+      }
+    }
+
+    // Предпросмотр постройки или выделение клетки
+    if (this.hoverTile && this.buildMode) {
+      const def = GameRegistry.getBuilding(this.buildMode.defId);
+      if (def) {
+        const cells = getRotatedCells(def, this.buildMode.rotation);
+        const ok = this.canPlaceBuilding(
+          this.buildMode.defId,
+          this.hoverTile.tx,
+          this.hoverTile.ty,
+          this.buildMode.rotation
+        );
+
+        ctx.fillStyle = ok ? 'rgba(34, 197, 94, 0.45)' : 'rgba(239, 68, 68, 0.45)';
+        ctx.strokeStyle = ok ? '#4ade80' : '#f87171';
+        ctx.lineWidth = 2 / this.zoom;
+
+        for (const c of cells) {
+          const gx = (this.hoverTile.tx + c.x) * ts;
+          const gy = (this.hoverTile.ty + c.y) * ts;
+          ctx.fillRect(gx + 1, gy + 1, ts - 2, ts - 2);
+          ctx.strokeRect(gx + 1, gy + 1, ts - 2, ts - 2);
+        }
+      }
+    } else if (this.hoverTile) {
+      ctx.strokeStyle = this.bulldozeMode ? '#f87171' : '#ffffff';
       ctx.lineWidth = 2 / this.zoom;
       ctx.strokeRect(
         this.hoverTile.tx * ts + 1,
