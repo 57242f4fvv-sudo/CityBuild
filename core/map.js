@@ -86,7 +86,6 @@ export class GameMap {
       wasTwoFingerGesture: false
     };
 
-    this._boundCanvasHandlers = null;
     this._lastTapTime = 0;
 
     this.onSelectBuilding = options.onSelectBuilding || null;
@@ -328,13 +327,15 @@ export class GameMap {
     if (!canvas) return;
     canvas.style.touchAction = 'none';
 
-    if (this._boundCanvasHandlers) {
-      const old = this._boundCanvasHandlers;
+    // Ð¡Ð½Ð¸Ð¼Ð°ÐµÐ¼ Ð¾Ð±ÑÐ°Ð±Ð¾ÑÑÐ¸ÐºÐ¸ Ñ canvas Ð¾Ñ ÐÐ®ÐÐÐÐ Ð¿ÑÐµÐ´ÑÐ´ÑÑÐµÐ³Ð¾ ÑÐºÐ·ÐµÐ¼Ð¿Ð»ÑÑÐ° GameMap
+    if (canvas.__cityBuildHandlers) {
+      const old = canvas.__cityBuildHandlers;
       canvas.removeEventListener('pointerdown', old.onDown);
       canvas.removeEventListener('pointermove', old.onMove);
       canvas.removeEventListener('pointerup', old.onUp);
       canvas.removeEventListener('pointercancel', old.onUp);
       canvas.removeEventListener('wheel', old.onWheel);
+      canvas.__cityBuildHandlers = null;
     }
 
     const activeTapPointers = new Set();
@@ -372,6 +373,7 @@ export class GameMap {
     };
 
     const onDown = e => {
+      if (canvas.__cityBuildOwner !== this) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       canvas.setPointerCapture?.(e.pointerId);
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -396,6 +398,7 @@ export class GameMap {
     };
 
     const onMove = e => {
+      if (canvas.__cityBuildOwner !== this) return;
       if (!this.pointers.has(e.pointerId)) {
         if (this.pointers.size === 0) updateGhostPreview(e.clientX, e.clientY);
         return;
@@ -452,6 +455,7 @@ export class GameMap {
     };
 
     const onUp = e => {
+      if (canvas.__cityBuildOwner !== this) return;
       if (!this.pointers.has(e.pointerId)) return;
       e.preventDefault?.();
 
@@ -492,9 +496,10 @@ export class GameMap {
       }
 
       const now = performance.now();
-      if (now - this._lastTapTime < 130) {
+      if (now - (canvas.__cityBuildLastTapTime || 0) < 160) {
         return;
       }
+      canvas.__cityBuildLastTapTime = now;
       this._lastTapTime = now;
       tapHandledForCurrentGesture = true;
 
@@ -522,6 +527,8 @@ export class GameMap {
         if (def && this.onPlaceBuilding) {
           const placeX = worldX - (def.width * this.tileSize) * 0.5;
           const placeY = worldY - (def.height * this.tileSize) * 0.5;
+          // ÐÐµÑÐµÐ´Ð°ÑÐ¼ Ð¸ ÑÐ¾ÑÐ½ÑÐµ Ð¼Ð¸ÑÐ¾Ð²ÑÐµ Ð¿Ð¸ÐºÑÐµÐ»Ð¸ (placeX, placeY), Ð¸ ÐºÐ»ÐµÑÐ¾ÑÐ½ÑÐµ (tileX, tileY)
+          // Ð´Ð»Ñ Ð¿Ð¾Ð»Ð½Ð¾Ð¹ ÑÐ¾Ð²Ð¼ÐµÑÑÐ¸Ð¼Ð¾ÑÑÐ¸ ÑÐ¾ ÑÑÐ°ÑÑÐ¼Ð¸ Ð¾Ð±ÑÐ°Ð±Ð¾ÑÑÐ¸ÐºÐ°Ð¼Ð¸ onPlaceBuilding
           this.onPlaceBuilding(def, placeX, placeY, tileX, tileY, clickedBuilding);
         }
         return;
@@ -533,6 +540,7 @@ export class GameMap {
     };
 
     const onWheel = e => {
+      if (canvas.__cityBuildOwner !== this) return;
       e.preventDefault();
       const rect = canvas.getBoundingClientRect();
       const scaleX = canvas.width / Math.max(1, rect.width);
@@ -551,7 +559,8 @@ export class GameMap {
       this.camera.y = worldY - localY / newZoom;
     };
 
-    this._boundCanvasHandlers = { onDown, onMove, onUp, onWheel };
+    canvas.__cityBuildOwner = this;
+    canvas.__cityBuildHandlers = { onDown, onMove, onUp, onWheel };
     canvas.addEventListener('pointerdown', onDown);
     canvas.addEventListener('pointermove', onMove);
     canvas.addEventListener('pointerup', onUp);
