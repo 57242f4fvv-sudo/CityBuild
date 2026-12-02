@@ -468,7 +468,15 @@ export class GameMap {
       }
     }
 
-    const eps = 0.01;
+    // Ð¢ÑÐµÐ±ÑÐµÐ¼ Ð·Ð°Ð·Ð¾Ñ Ð¼Ð¸Ð½Ð¸Ð¼ÑÐ¼ Ð² 1 Ð¿Ð¸ÐºÑÐµÐ»Ñ Ð¼ÐµÐ¶Ð´Ñ Ð¾Ð±ÑÐµÐºÑÐ°Ð¼Ð¸, ÑÑÐ¾Ð±Ñ Ð·Ð´Ð°Ð½Ð¸Ñ Ð½Ðµ ÑÑÐ¾ÑÐ»Ð¸ Ð²Ð¿Ð»Ð¾ÑÐ½ÑÑ Ð´ÑÑÐ³ Ðº Ð´ÑÑÐ³Ñ
+    const gapPx = 1;
+    const inflateRect = (r, pad) => ({
+      x: r.x - pad,
+      y: r.y - pad,
+      w: r.w + pad * 2,
+      h: r.h + pad * 2
+    });
+
     for (const b of this.buildings) {
       const bDef = normalizeDef(b.defId);
       const bRects = b.rects || this.getShapeRects(b, b.pxX, b.pxY);
@@ -478,13 +486,16 @@ export class GameMap {
           const bPxW = b.pxW ?? (bDef.width || 1) * this.tileSize;
           const bPxH = b.pxH ?? (bDef.height || 1) * this.tileSize;
           const bCircle = b.circle || getTreeCircle(b.pxX, b.pxY, bPxW, bPxH);
-          if (circlesIntersect(circle, bCircle, eps)) {
-            return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð´ÐµÑÐµÐ²Ð¾Ð¼' };
+          const dx = circle.cx - bCircle.cx;
+          const dy = circle.cy - bCircle.cy;
+          const minDist = circle.r + bCircle.r + gapPx;
+          if (dx * dx + dy * dy < minDist * minDist) {
+            return { ok: false, reason: 'ÐÑÐ¶ÐµÐ½ Ð¾ÑÑÑÑÐ¿ Ð¼Ð¸Ð½Ð¸Ð¼ÑÐ¼ 1 px Ð¾Ñ Ð´ÑÑÐ³Ð¾Ð³Ð¾ Ð´ÐµÑÐµÐ²Ð°' };
           }
         } else {
           for (const r2 of bRects) {
-            if (circleIntersectsRect(circle.cx, circle.cy, circle.r, r2, eps)) {
-              return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð¾Ð±ÑÐµÐºÑÐ¾Ð¼' };
+            if (circleIntersectsRect(circle.cx, circle.cy, circle.r + gapPx, r2, 0)) {
+              return { ok: false, reason: 'ÐÑÐ¶ÐµÐ½ Ð¾ÑÑÑÑÐ¿ Ð¼Ð¸Ð½Ð¸Ð¼ÑÐ¼ 1 px Ð¾Ñ Ð¾Ð±ÑÐµÐºÑÐ°' };
             }
           }
         }
@@ -496,17 +507,19 @@ export class GameMap {
         const bPxH = b.pxH ?? (bDef.height || 1) * this.tileSize;
         const bCircle = b.circle || getTreeCircle(b.pxX, b.pxY, bPxW, bPxH);
         for (const r1 of rects) {
-          if (circleIntersectsRect(bCircle.cx, bCircle.cy, bCircle.r, r1, eps)) {
-            return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÐµÑÐµÐ²Ð¾Ð¼' };
+          const e1 = inflateRect(r1, gapPx);
+          if (circleIntersectsRect(bCircle.cx, bCircle.cy, bCircle.r, e1, 0)) {
+            return { ok: false, reason: 'ÐÑÐ¶ÐµÐ½ Ð¾ÑÑÑÑÐ¿ Ð¼Ð¸Ð½Ð¸Ð¼ÑÐ¼ 1 px Ð¾Ñ Ð´ÐµÑÐµÐ²Ð°' };
           }
         }
         continue;
       }
 
       for (const r1 of rects) {
+        const e1 = inflateRect(r1, gapPx);
         for (const r2 of bRects) {
-          if (rectsIntersect(r1, r2, eps)) {
-            return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð¾Ð±ÑÐµÐºÑÐ¾Ð¼' };
+          if (rectsIntersect(e1, r2, 0)) {
+            return { ok: false, reason: 'ÐÑÐ¶ÐµÐ½ Ð¾ÑÑÑÑÐ¿ Ð¼Ð¸Ð½Ð¸Ð¼ÑÐ¼ 1 px Ð¼ÐµÐ¶Ð´Ñ Ð·Ð´Ð°Ð½Ð¸ÑÐ¼Ð¸' };
           }
         }
       }
@@ -723,8 +736,8 @@ export class GameMap {
       this.ghost.rotation = def.rotation || 0;
       const gW = def.pixelWidth ?? (def.width * this.tileSize);
       const gH = def.pixelHeight ?? (def.height * this.tileSize);
-      this.ghost.worldX = worldX - gW * 0.5;
-      this.ghost.worldY = worldY - gH * 0.5;
+      this.ghost.worldX = Math.round(worldX - gW * 0.5);
+      this.ghost.worldY = Math.round(worldY - gH * 0.5);
     };
 
     const onDown = e => {
@@ -1016,7 +1029,7 @@ export class GameMap {
   _drawBuildingRects(ctx, rects, fillColor, strokeColor, lineWidth = 1) {
     if (!Array.isArray(rects) || rects.length === 0) return;
 
-    const occupied = new Set();
+    const pxRects = [];
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -1027,58 +1040,66 @@ export class GameMap {
       const y1 = Math.round(r.y);
       const x2 = Math.round(r.x + r.w);
       const y2 = Math.round(r.y + r.h);
+      const w = Math.max(1, x2 - x1);
+      const h = Math.max(1, y2 - y1);
+      pxRects.push({ x: x1, y: y1, w, h });
       if (x1 < minX) minX = x1;
       if (y1 < minY) minY = y1;
-      if (x2 > maxX) maxX = x2;
-      if (y2 > maxY) maxY = y2;
-
-      for (let py = y1; py < y2; py++) {
-        for (let px = x1; px < x2; px++) {
-          occupied.add(`${px},${py}`);
-        }
-      }
+      if (x1 + w > maxX) maxX = x1 + w;
+      if (y1 + h > maxY) maxY = y1 + h;
     }
 
-    if (occupied.size === 0) return;
-
-    // Ð¡Ð¿Ð»Ð¾ÑÐ½Ð°Ñ Ð·Ð°Ð»Ð¸Ð²ÐºÐ° ÐµÐ´Ð¸Ð½ÑÐ¼ Ð¿ÑÑÐ¼Ð¾ÑÐ³Ð¾Ð»ÑÐ½Ð¸ÐºÐ¾Ð¼ Ð¿Ð¾ Ð¼Ð°ÑÐºÐµ â Ð½Ð¸ Ð¾Ð´Ð½Ð¾Ð¹ Ð²Ð½ÑÑÑÐµÐ½Ð½ÐµÐ¹ ÑÐµÐ»Ð¸ Ð¼ÐµÐ¶Ð´Ñ ÑÐµÐ³Ð¼ÐµÐ½ÑÐ°Ð¼Ð¸
+    // Ð¡Ð¿Ð»Ð¾ÑÐ½Ð°Ñ Ð·Ð°Ð»Ð¸Ð²ÐºÐ° ÐºÐ°Ð¶Ð´Ð¾Ð³Ð¾ Ð¿ÑÑÐ¼Ð¾ÑÐ³Ð¾Ð»ÑÐ½Ð¸ÐºÐ° Ð±ÐµÐ· Ð¿Ð¾Ð»Ð¾Ñ Ð²Ð½ÑÑÑÐ¸
     ctx.fillStyle = fillColor;
-    for (let py = minY; py < maxY; py++) {
-      let runStart = null;
-      for (let px = minX; px <= maxX; px++) {
-        const has = px < maxX && occupied.has(`${px},${py}`);
-        if (has && runStart === null) {
-          runStart = px;
-        } else if (!has && runStart !== null) {
-          ctx.fillRect(runStart, py, px - runStart, 1);
-          runStart = null;
-        }
-      }
+    for (const r of pxRects) {
+      ctx.fillRect(r.x, r.y, r.w, r.h);
     }
 
     if (!strokeColor) return;
 
-    // 8-ÑÐ²ÑÐ·Ð½Ð°Ñ Ð¿ÑÐ¾Ð²ÐµÑÐºÐ° ÑÐ¾ÑÐµÐ´ÐµÐ¹: Ð·Ð°ÐºÑÑÐ²Ð°ÐµÑ Ð¸ Ð¿ÑÑÐ¼ÑÐµ ÐºÑÐ°Ñ, Ð¸ Ð²Ð½ÑÑÑÐµÐ½Ð½Ð¸Ðµ ÑÐ³Ð»Ñ Ð±ÑÐºÐ²Ñ Â«ÐÂ»
-    ctx.fillStyle = strokeColor;
-    for (const key of occupied) {
-      const comma = key.indexOf(',');
-      const px = Number(key.slice(0, comma));
-      const py = Number(key.slice(comma + 1));
+    // Ð¡ÑÑÐ¾Ð¸Ð¼ Ð¼Ð°ÑÐºÑ Ð·Ð°Ð½ÑÑÑÑ 1x1 Ð¿Ð¸ÐºÑÐµÐ»ÐµÐ¹ Ð¸ ÑÐ¾Ð±Ð¸ÑÐ°ÐµÐ¼ ÑÐ¾Ð»ÑÐºÐ¾ Ð²Ð½ÐµÑÐ½Ð¸Ð¹ ÐºÐ¾Ð½ÑÑÑ (Ð²ÐºÐ»ÑÑÐ°Ñ Ð²Ð½ÑÑÑÐµÐ½Ð½Ð¸Ðµ ÑÐ³Ð»Ñ Â«ÐÂ»)
+    const gw = Math.max(1, maxX - minX);
+    const gh = Math.max(1, maxY - minY);
+    const mask = new Uint8Array(gw * gh);
 
-      const isBorder =
-        !occupied.has(`${px - 1},${py}`) ||
-        !occupied.has(`${px + 1},${py}`) ||
-        !occupied.has(`${px},${py - 1}`) ||
-        !occupied.has(`${px},${py + 1}`) ||
-        !occupied.has(`${px - 1},${py - 1}`) ||
-        !occupied.has(`${px + 1},${py - 1}`) ||
-        !occupied.has(`${px - 1},${py + 1}`) ||
-        !occupied.has(`${px + 1},${py + 1}`);
-
-      if (isBorder) {
-        ctx.fillRect(px, py, 1, 1);
+    for (const r of pxRects) {
+      for (let py = r.y; py < r.y + r.h; py++) {
+        const rowOff = (py - minY) * gw;
+        for (let px = r.x; px < r.x + r.w; px++) {
+          mask[rowOff + (px - minX)] = 1;
+        }
       }
     }
+
+    const hasPx = (px, py) => {
+      if (px < minX || py < minY || px >= maxX || py >= maxY) return false;
+      return mask[(py - minY) * gw + (px - minX)] === 1;
+    };
+
+    const segments = [];
+    for (let py = minY; py < maxY; py++) {
+      for (let px = minX; px < maxX; px++) {
+        if (!hasPx(px, py)) continue;
+        if (!hasPx(px, py - 1)) segments.push([px, py, px + 1, py]);
+        if (!hasPx(px, py + 1)) segments.push([px, py + 1, px + 1, py + 1]);
+        if (!hasPx(px - 1, py)) segments.push([px, py, px, py + 1]);
+        if (!hasPx(px + 1, py)) segments.push([px + 1, py, px + 1, py + 1]);
+      }
+    }
+
+    const zoom = this.camera?.zoom || 1;
+    ctx.save();
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 1 / Math.max(0.25, zoom);
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    for (const [x1, y1, x2, y2] of segments) {
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+    }
+    ctx.stroke();
+    ctx.restore();
   }
 
   render(ctx, canvas, utilitySystem) {
