@@ -29,38 +29,179 @@ function slugifyName(text, fallback = 'item') {
   return clean || fallback;
 }
 
-function buildCellsFromSize(size, explicitCells) {
-  if (Array.isArray(explicitCells) && explicitCells.length > 0) {
-    const cells = explicitCells.map(c => ({ x: Number(c.x) || 0, y: Number(c.y) || 0 }));
-    const minX = Math.min(...cells.map(c => c.x));
-    const minY = Math.min(...cells.map(c => c.y));
-    const shifted = (minX < 0 || minY < 0)
-      ? cells.map(c => ({ x: c.x - Math.min(0, minX), y: c.y - Math.min(0, minY) }))
-      : cells;
-    const maxX = Math.max(...shifted.map(c => c.x));
-    const maxY = Math.max(...shifted.map(c => c.y));
+function isPixelRectEntry(c) {
+  return (
+    typeof c?.pxX === 'number' ||
+    typeof c?.pxY === 'number' ||
+    typeof c?.pxW === 'number' ||
+    typeof c?.pxH === 'number' ||
+    typeof c?.w === 'number' ||
+    typeof c?.h === 'number'
+  );
+}
+
+function normalizeRectEntry(c, tileSize = TILE_SIZE_PX) {
+  const x = Number(c?.pxX ?? c?.x ?? 0) || 0;
+  const y = Number(c?.pxY ?? c?.y ?? 0) || 0;
+  const w = Math.max(1, Number(c?.pxW ?? c?.w ?? tileSize) || tileSize);
+  const h = Math.max(1, Number(c?.pxH ?? c?.h ?? tileSize) || tileSize);
+  return { pxX: x, pxY: y, pxW: w, pxH: h };
+}
+
+export function rotateRects90(rawRects, rotation = 0, tileSize = TILE_SIZE_PX) {
+  const rects = (Array.isArray(rawRects) && rawRects.length > 0)
+    ? rawRects.map(r => normalizeRectEntry(r, tileSize))
+    : [{ pxX: 0, pxY: 0, pxW: tileSize, pxH: tileSize }];
+
+  const steps = ((Number(rotation) || 0) % 4 + 4) % 4;
+
+  const baseMinX = Math.min(...rects.map(r => r.pxX));
+  const baseMinY = Math.min(...rects.map(r => r.pxY));
+  const baseMaxX = Math.max(...rects.map(r => r.pxX + r.pxW));
+  const baseMaxY = Math.max(...rects.map(r => r.pxY + r.pxH));
+
+  let current = rects.map(r => ({
+    pxX: r.pxX - baseMinX,
+    pxY: r.pxY - baseMinY,
+    pxW: r.pxW,
+    pxH: r.pxH
+  }));
+
+  for (let i = 0; i < steps; i++) {
+    const curMaxY = Math.max(...current.map(r => r.pxY + r.pxH));
+    current = current.map(r => ({
+      pxX: curMaxY - (r.pxY + r.pxH),
+      pxY: r.pxX,
+      pxW: r.pxH,
+      pxH: r.pxW
+    }));
+  }
+
+  const minX = Math.min(...current.map(r => r.pxX));
+  const minY = Math.min(...current.map(r => r.pxY));
+  const shifted = current.map(r => ({
+    pxX: r.pxX - minX,
+    pxY: r.pxY - minY,
+    pxW: r.pxW,
+    pxH: r.pxH
+  }));
+
+  const maxX = Math.max(...shifted.map(r => r.pxX + r.pxW));
+  const maxY = Math.max(...shifted.map(r => r.pxY + r.pxH));
+
+  return {
+    rects: shifted,
+    pixelWidth: Math.max(1, maxX),
+    pixelHeight: Math.max(1, maxY),
+    width: Math.max(1, Math.ceil(maxX / tileSize)),
+    height: Math.max(1, Math.ceil(maxY / tileSize)),
+    basePixelWidth: Math.max(1, baseMaxX - baseMinX),
+    basePixelHeight: Math.max(1, baseMaxY - baseMinY)
+  };
+}
+
+export function rotateCells90(rawCells, rotation = 0) {
+  const cells = (Array.isArray(rawCells) && rawCells.length > 0)
+    ? rawCells.map(c => ({ x: Number(c.x) || 0, y: Number(c.y) || 0 }))
+    : [{ x: 0, y: 0 }];
+
+  const steps = ((Number(rotation) || 0) % 4 + 4) % 4;
+
+  const baseMinX = Math.min(...cells.map(c => c.x));
+  const baseMinY = Math.min(...cells.map(c => c.y));
+  const normalized = cells.map(c => ({ x: c.x - baseMinX, y: c.y - baseMinY }));
+  const baseMaxX = Math.max(...normalized.map(c => c.x));
+  const baseMaxY = Math.max(...normalized.map(c => c.y));
+
+  let rotated = normalized;
+  for (let i = 0; i < steps; i++) {
+    const curMaxY = Math.max(...rotated.map(c => c.y));
+    rotated = rotated.map(c => ({
+      x: curMaxY - c.y,
+      y: c.x
+    }));
+  }
+
+  const minX = Math.min(...rotated.map(c => c.x));
+  const minY = Math.min(...rotated.map(c => c.y));
+  const shifted = rotated.map(c => ({ x: c.x - minX, y: c.y - minY }));
+  const maxX = Math.max(...shifted.map(c => c.x));
+  const maxY = Math.max(...shifted.map(c => c.y));
+
+  return {
+    cells: shifted,
+    width: Math.max(1, maxX + 1),
+    height: Math.max(1, maxY + 1),
+    baseWidth: Math.max(1, baseMaxX + 1),
+    baseHeight: Math.max(1, baseMaxY + 1)
+  };
+}
+
+function buildGeometryFromRaw(raw, tileSize = TILE_SIZE_PX) {
+  const rawParts = Array.isArray(raw.rects) && raw.rects.length > 0
+    ? raw.rects
+    : (Array.isArray(raw.cells) && raw.cells.length > 0 && raw.cells.some(isPixelRectEntry)
+        ? raw.cells
+        : null);
+
+  if (rawParts) {
+    const rot = rotateRects90(rawParts, 0, tileSize);
+    const cells = [];
+    const seen = new Set();
+    for (const r of rot.rects) {
+      const minTX = Math.floor(r.pxX / tileSize);
+      const maxTX = Math.floor((r.pxX + r.pxW - 0.0001) / tileSize);
+      const minTY = Math.floor(r.pxY / tileSize);
+      const maxTY = Math.floor((r.pxY + r.pxH - 0.0001) / tileSize);
+      for (let ty = minTY; ty <= maxTY; ty++) {
+        for (let tx = minTX; tx <= maxTX; tx++) {
+          const key = `${tx},${ty}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            cells.push({ x: tx, y: ty });
+          }
+        }
+      }
+    }
     return {
-      cells: shifted,
-      width: Math.max(1, maxX + 1),
-      height: Math.max(1, maxY + 1)
+      isPixelShape: true,
+      shapeRects: rot.rects,
+      cells,
+      width: rot.width,
+      height: rot.height,
+      pixelWidth: rot.pixelWidth,
+      pixelHeight: rot.pixelHeight
+    };
+  }
+
+  if (Array.isArray(raw.cells) && raw.cells.length > 0) {
+    const { cells, width, height } = rotateCells90(raw.cells, 0);
+    return {
+      isPixelShape: false,
+      shapeRects: null,
+      cells,
+      width,
+      height,
+      pixelWidth: width * tileSize,
+      pixelHeight: height * tileSize
     };
   }
 
   let w = 1;
   let h = 1;
 
-  if (typeof size === 'string') {
-    const match = size.toLowerCase().match(/^(\d+)\s*[xх*]\s*(\d+)$/);
+  if (typeof raw.size === 'string') {
+    const match = raw.size.toLowerCase().match(/^(\d+)\s*[xх*]\s*(\d+)$/);
     if (match) {
       w = Math.max(1, parseInt(match[1], 10));
       h = Math.max(1, parseInt(match[2], 10));
     }
-  } else if (size && typeof size === 'object') {
-    w = Math.max(1, Number(size.w ?? size.width ?? 1) || 1);
-    h = Math.max(1, Number(size.h ?? size.height ?? 1) || 1);
-  } else if (typeof size === 'number' && size > 0) {
-    w = Math.floor(size);
-    h = Math.floor(size);
+  } else if (raw.size && typeof raw.size === 'object') {
+    w = Math.max(1, Number(raw.size.w ?? raw.size.width ?? 1) || 1);
+    h = Math.max(1, Number(raw.size.h ?? raw.size.height ?? 1) || 1);
+  } else if (typeof raw.size === 'number' && raw.size > 0) {
+    w = Math.floor(raw.size);
+    h = Math.floor(raw.size);
   }
 
   const cells = [];
@@ -69,7 +210,16 @@ function buildCellsFromSize(size, explicitCells) {
       cells.push({ x, y });
     }
   }
-  return { cells, width: w, height: h };
+
+  return {
+    isPixelShape: false,
+    shapeRects: null,
+    cells,
+    width: w,
+    height: h,
+    pixelWidth: w * tileSize,
+    pixelHeight: h * tileSize
+  };
 }
 
 class Registry {
@@ -112,9 +262,10 @@ class Registry {
     }
 
     const id = this.resolveUniqueId(this.buildings, raw.id, raw.name, 'building');
-    const { cells, width, height } = buildCellsFromSize(raw.size, raw.cells);
-    const tileArea = cells.length;
+    const geom = buildGeometryFromRaw(raw, TILE_SIZE_PX);
+    const tileArea = geom.cells.length;
     const isResizable = Boolean(raw.resizable ?? raw.dragArea ?? raw.isArea);
+    const rotatable = raw.rotatable !== false;
 
     return {
       id,
@@ -125,13 +276,16 @@ class Registry {
       color: raw.color || '#7c8aa6',
       icon: raw.icon || null,
       isTree: Boolean(raw.isTree),
+      rotatable,
 
-      width,
-      height,
-      pixelWidth: width * TILE_SIZE_PX,
-      pixelHeight: height * TILE_SIZE_PX,
-      cells,
-      shapeCells: cells.map(c => ({ ...c })),
+      isPixelShape: geom.isPixelShape,
+      shapeRects: geom.shapeRects ? geom.shapeRects.map(r => ({ ...r })) : null,
+      width: geom.width,
+      height: geom.height,
+      pixelWidth: geom.pixelWidth,
+      pixelHeight: geom.pixelHeight,
+      cells: geom.cells,
+      shapeCells: geom.cells.map(c => ({ ...c })),
       tileArea,
 
       resizable: isResizable,
@@ -280,38 +434,3 @@ class Registry {
 }
 
 export const GameRegistry = new Registry();
-
-// Парк с попиксельным растягиванием области (любой размер в пикселях)
-GameRegistry.registerBuilding({
-  id: 'park',
-  name: 'Парк',
-  category: 'parks',
-  description: 'Растягиваемая парковая зона (по пикселям)',
-  color: '#22c55e',
-  size: '1x1',
-  cost: 300,
-  upkeep: 10,
-  serviceType: 'parks',
-  parkRadius: 6,
-  resizable: true,
-  snapToGrid: false,
-  maxWidth: 32,
-  maxHeight: 32
-});
-
-// Здание в форме плюса/креста (как на примере из прошлой игры) с вырезами по углам
-GameRegistry.registerBuilding({
-  id: 'h_complex',
-  name: 'Комплекс «+»',
-  category: 'industry',
-  description: 'Здание крестообразной формы из прошлой игры с вырезами по углам',
-  color: '#60a5fa',
-  cost: 500,
-  upkeep: 15,
-  cells: [
-    { x: 1, y: 0 }, { x: 2, y: 0 },
-    { x: 0, y: 1 }, { x: 1, y: 1 }, { x: 2, y: 1 }, { x: 3, y: 1 },
-    { x: 0, y: 2 }, { x: 1, y: 2 }, { x: 2, y: 2 }, { x: 3, y: 2 },
-    { x: 1, y: 3 }, { x: 2, y: 3 }
-  ]
-});
