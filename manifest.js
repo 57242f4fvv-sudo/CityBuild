@@ -4,6 +4,7 @@ import { UtilitySystem } from './core/utilities.js';
 import { EconomySystem } from './core/economy.js';
 import { GameMap, PLOT_SIZE } from './core/map.js';
 import { WORLD_SIZES, populateInitialTrees } from './core/worldgen.js';
+import './content/buildings/index.js';
 
 const STARTER_CONTENT = {
   id: 'starter_pack',
@@ -65,6 +66,11 @@ const STARTER_CONTENT = {
       cost: 300,
       upkeep: 8,
       color: '#16a34a',
+      resizable: true,
+      dragArea: true,
+      snapToGrid: true,
+      maxWidth: 32,
+      maxHeight: 32,
       serviceType: 'parks',
       parkRadius: 5,
       needs: { water: 80, electricity: 10 }
