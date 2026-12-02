@@ -1,370 +1,543 @@
-import { GameRegistry } from './registry.js';
+import { GameRegistry, TILE_SIZE_PX } from './registry.js';
+import { generateDeposits } from './worldgen.js';
 
-export function getRotatedCells(def, rotation = 0) {
-  let baseCells = [];
-
-  if (Array.isArray(def.shape) && def.shape.length > 0) {
-    for (let y = 0; y < def.shape.length; y++) {
-      const row = def.shape[y];
-      for (let x = 0; x < row.length; x++) {
-        if (row[x] === '#') {
-          baseCells.push({ x, y });
-        }
-      }
-    }
-  } else {
-    const w = def.size?.w || 1;
-    const h = def.size?.h || 1;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        baseCells.push({ x, y });
-      }
-    }
-  }
-
-  const rot = ((rotation % 4) + 4) % 4;
-  if (rot === 0) return baseCells;
-
-  const rotated = baseCells.map(({ x, y }) => {
-    if (rot === 1) return { x: -y, y: x };
-    if (rot === 2) return { x: -x, y: -y };
-    return { x: y, y: -x };
-  });
-
-  // Нормализуем так, чтобы минимальные x и y снова начинались с 0
-  const minX = Math.min(...rotated.map(c => c.x));
-  const minY = Math.min(...rotated.map(c => c.y));
-  return rotated.map(c => ({ x: c.x - minX, y: c.y - minY }));
-}
+export const PLOT_BASE_PRICE = 200000;
+export const PLOT_PRICE_STEP = 20000;
+export const PLOT_SIZE = 32;
 
 export class GameMap {
-  constructor(canvas, width = 64, height = 64) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
+  constructor(width = 64, height = 64, options = {}) {
     this.width = width;
     this.height = height;
-
-    this.tiles = new Uint8Array(width * height);
-    this.occupancy = new Int32Array(width * height).fill(-1);
+    this.tileSize = options.tileSize || TILE_SIZE_PX;
     this.buildings = [];
     this.nextUid = 1;
 
-    this.baseTileSize = 32;
-    this.camX = (width * this.baseTileSize) / 2;
-    this.camY = (height * this.baseTileSize) / 2;
-    this.zoom = 1;
-    this.minZoom = 0.35;
-    this.maxZoom = 3.0;
+    this.grid = new Array(width * height).fill(null);
+    this.deposits = options.deposits || generateDeposits(width, height, options.seed || 42);
+    this.cellPlotId = new Int32Array(width * height).fill(-1);
+    this.plots = [];
+    this.boughtPlotsCount = 0;
 
-    this.hoverTile = null;
-    this.buildMode = null; // { defId, rotation }
-    this.bulldozeMode = false;
+    this.initPlots(options.plotSizeX || PLOT_SIZE, options.plotSizeY || PLOT_SIZE);
+
+    this.camera = {
+      x: 0,
+      y: 0,
+      zoom: options.initialZoom || (width >= 256 ? 1.2 : 2),
+      minZoom: 0.35,
+      maxZoom: 6
+    };
 
     this.pointers = new Map();
-    this.lastPinchDist = null;
-    this.lastPanPos = null;
-    this.movedDuringGesture = false;
+    this.gesture = {
+      mode: 'none',
+      lastCenterX: 0,
+      lastCenterY: 0,
+      lastDist: 0,
+      movedDistance: 0,
+      wasTwoFingerGesture: false
+    };
 
-    this.resize();
-    this.bindEvents();
+    this.onSelectBuilding = options.onSelectBuilding || null;
+    this.onPlaceBuilding = options.onPlaceBuilding || null;
+    this.onRemoveBuilding = options.onRemoveBuilding || null;
+    this.onSelectLockedPlot = options.onSelectLockedPlot || null;
+    this.onStateChange = options.onStateChange || null;
   }
 
-  resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = this.canvas.getBoundingClientRect();
-    this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-    this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.viewWidth = rect.width;
-    this.viewHeight = rect.height;
-  }
+  initPlots(stepX = PLOT_SIZE, stepY = PLOT_SIZE) {
+    this.plots = [];
+    this.cellPlotId.fill(-1);
 
-  setMapData(width, height, tiles, savedBuildings = []) {
-    this.width = width;
-    this.height = height;
-    this.tiles = tiles;
-    this.occupancy = new Int32Array(width * height).fill(-1);
-    this.buildings = [];
-    this.nextUid = 1;
+    let plotIndex = 0;
+    for (let py = 0; py < this.height; py += stepY) {
+      for (let px = 0; px < this.width; px += stepX) {
+        const w = Math.min(stepX, this.width - px);
+        const h = Math.min(stepY, this.height - py);
+        if (w <= 0 || h <= 0) continue;
 
-    for (const b of savedBuildings) {
-      this.placeBuilding(b.defId, b.x, b.y, b.rotation || 0, true);
+        const cells = [];
+        for (let y = py; y < py + h; y++) {
+          for (let x = px; x < px + w; x++) {
+            cells.push({ x, y });
+            this.cellPlotId[y * this.width + x] = plotIndex;
+          }
+        }
+
+        this.plots.push({
+          id: plotIndex,
+          x: px,
+          y: py,
+          w,
+          h,
+          cells,
+          unlocked: false
+        });
+        plotIndex += 1;
+      }
     }
 
-    this.camX = (width * this.baseTileSize) / 2;
-    this.camY = (height * this.baseTileSize) / 2;
+    if (this.plots.length > 0) {
+      const midX = Math.floor(this.width / 2);
+      const midY = Math.floor(this.height / 2);
+      const centerPlot = this.getPlotAt(midX, midY) || this.plots[0];
+      centerPlot.unlocked = true;
+    }
   }
 
-  canPlaceBuilding(defId, originX, originY, rotation = 0) {
-    const def = GameRegistry.getBuilding(defId);
-    if (!def) return false;
+  getNextPlotPrice() {
+    return PLOT_BASE_PRICE + this.boughtPlotsCount * PLOT_PRICE_STEP;
+  }
 
-    const cells = getRotatedCells(def, rotation);
-    for (const c of cells) {
-      const tx = originX + c.x;
-      const ty = originY + c.y;
-      if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) return false;
+  getPlotAt(tileX, tileY) {
+    if (tileX < 0 || tileY < 0 || tileX >= this.width || tileY >= this.height) return null;
+    const id = this.cellPlotId[tileY * this.width + tileX];
+    return id >= 0 ? this.plots[id] : null;
+  }
 
-      const idx = ty * this.width + tx;
-      if (this.tiles[idx] === 0) return false; // нельзя строить на воде
-      if (this.occupancy[idx] !== -1) return false; // клетка занята
-    }
+  isCellUnlocked(tileX, tileY) {
+    const plot = this.getPlotAt(tileX, tileY);
+    if (!plot) return true;
+    return Boolean(plot.unlocked);
+  }
+
+  unlockPlot(plotId) {
+    const plot = this.plots.find(p => p.id === plotId);
+    if (!plot || plot.unlocked) return false;
+    plot.unlocked = true;
+    this.boughtPlotsCount += 1;
+    if (this.onStateChange) this.onStateChange();
     return true;
   }
 
-  placeBuilding(defId, originX, originY, rotation = 0, force = false) {
-    const def = GameRegistry.getBuilding(defId);
-    if (!def) return null;
-    if (!force && !this.canPlaceBuilding(defId, originX, originY, rotation)) return null;
+  getBuildingAt(x, y) {
+    if (x < 0 || y < 0 || x >= this.width || y >= this.height) return null;
+    return this.grid[y * this.width + x] || null;
+  }
 
-    const cells = getRotatedCells(def, rotation);
-    const uid = this.nextUid++;
-    const instance = { uid, defId, x: originX, y: originY, rotation, cells };
-
-    for (const c of cells) {
-      const idx = (originY + c.y) * this.width + (originX + c.x);
-      this.occupancy[idx] = uid;
+  canPlaceBuilding(def, tileX, tileY, { ignoreLock = false } = {}) {
+    if (!def) return { ok: false, reason: 'Не выбрано здание' };
+    if (tileX < 0 || tileY < 0 || tileX + def.width > this.width || tileY + def.height > this.height) {
+      return { ok: false, reason: 'Выход за границы карты' };
     }
 
-    this.buildings.push(instance);
-    return instance;
-  }
+    for (const c of def.cells) {
+      const gx = tileX + c.x;
+      const gy = tileY + c.y;
 
-  removeBuildingAt(tx, ty) {
-    if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) return false;
-    const uid = this.occupancy[ty * this.width + tx];
-    if (uid === -1) return false;
-
-    const index = this.buildings.findIndex(b => b.uid === uid);
-    if (index === -1) return false;
-
-    const [removed] = this.buildings.splice(index, 1);
-    for (const c of removed.cells) {
-      const idx = (removed.y + c.y) * this.width + (removed.x + c.x);
-      this.occupancy[idx] = -1;
-    }
-    return true;
-  }
-
-  getBuildingAt(tx, ty) {
-    if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) return null;
-    const uid = this.occupancy[ty * this.width + tx];
-    if (uid === -1) return null;
-    return this.buildings.find(b => b.uid === uid) || null;
-  }
-
-  screenToWorld(sx, sy) {
-    const wx = (sx - this.viewWidth / 2) / this.zoom + this.camX;
-    const wy = (sy - this.viewHeight / 2) / this.zoom + this.camY;
-    return { wx, wy };
-  }
-
-  screenToTile(sx, sy) {
-    const { wx, wy } = this.screenToWorld(sx, sy);
-    const tx = Math.floor(wx / this.baseTileSize);
-    const ty = Math.floor(wy / this.baseTileSize);
-    if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) return null;
-    return { tx, ty };
-  }
-
-  clampCamera() {
-    const worldW = this.width * this.baseTileSize;
-    const worldH = this.height * this.baseTileSize;
-    const pad = 120;
-    this.camX = Math.max(-pad, Math.min(worldW + pad, this.camX));
-    this.camY = Math.max(-pad, Math.min(worldH + pad, this.camY));
-  }
-
-  bindEvents() {
-    window.addEventListener('resize', () => this.resize());
-
-    this.canvas.addEventListener('pointerdown', (e) => {
-      this.canvas.setPointerCapture(e.pointerId);
-      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      this.movedDuringGesture = false;
-      this.hoverTile = this.screenToTile(e.clientX, e.clientY);
-
-      if (this.pointers.size === 1) {
-        this.lastPanPos = { x: e.clientX, y: e.clientY };
-        this.lastPinchDist = null;
-      } else if (this.pointers.size === 2) {
-        const pts = Array.from(this.pointers.values());
-        this.lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        this.lastPanPos = {
-          x: (pts[0].x + pts[1].x) / 2,
-          y: (pts[0].y + pts[1].y) / 2
+      if (!ignoreLock && !this.isCellUnlocked(gx, gy)) {
+        const plot = this.getPlotAt(gx, gy);
+        return {
+          ok: false,
+          reason: `Участок 32×32 закрыт (выкуп: $${this.getNextPlotPrice().toLocaleString('ru-RU')})`,
+          lockedPlot: plot
         };
+      }
+
+      if (this.grid[gy * this.width + gx]) {
+        return { ok: false, reason: 'Клетки уже заняты' };
+      }
+    }
+
+    if (def.extractor?.depositType) {
+      const hasDeposit = def.cells.some(c => {
+        const idx = (tileY + c.y) * this.width + (tileX + c.x);
+        return this.deposits[idx] === def.extractor.depositType;
+      });
+      if (!hasDeposit) {
+        return { ok: false, reason: `Нужно месторождение (${def.extractor.depositType})` };
+      }
+    }
+
+    return { ok: true };
+  }
+
+  placeBuilding(def, tileX, tileY, options = {}) {
+    const check = this.canPlaceBuilding(def, tileX, tileY, options);
+    if (!check.ok) return check;
+
+    const inst = {
+      uid: this.nextUid++,
+      defId: def.id,
+      x: tileX,
+      y: tileY,
+      cells: def.cells.map(c => ({ x: c.x, y: c.y }))
+    };
+
+    for (const c of inst.cells) {
+      this.grid[(inst.y + c.y) * this.width + (inst.x + c.x)] = inst;
+    }
+
+    this.buildings.push(inst);
+    return { ok: true, building: inst };
+  }
+
+  removeBuilding(uid) {
+    const idx = this.buildings.findIndex(b => b.uid === uid);
+    if (idx === -1) return null;
+    const [inst] = this.buildings.splice(idx, 1);
+    for (const c of inst.cells) {
+      const gx = inst.x + c.x;
+      const gy = inst.y + c.y;
+      if (this.grid[gy * this.width + gx]?.uid === uid) {
+        this.grid[gy * this.width + gx] = null;
+      }
+    }
+    return inst;
+  }
+
+  screenToTile(clientX, clientY, canvas) {
+    const rect = canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const scale = this.tileSize * this.camera.zoom;
+    return {
+      tileX: Math.floor((sx + this.camera.x * this.camera.zoom) / scale),
+      tileY: Math.floor((sy + this.camera.y * this.camera.zoom) / scale)
+    };
+  }
+
+  attachCanvasControls(canvas, getToolMode) {
+    if (!canvas) return;
+    canvas.style.touchAction = 'none';
+
+    const getTwoPointersInfo = () => {
+      const pts = Array.from(this.pointers.values());
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      return {
+        cx: (p1.x + p2.x) * 0.5,
+        cy: (p1.y + p2.y) * 0.5,
+        dist: Math.hypot(dx, dy) || 1
+      };
+    };
+
+    canvas.addEventListener('pointerdown', e => {
+      canvas.setPointerCapture?.(e.pointerId);
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this.pointers.size >= 2) {
+        const info = getTwoPointersInfo();
+        this.gesture.mode = 'pan_zoom';
+        this.gesture.lastCenterX = info.cx;
+        this.gesture.lastCenterY = info.cy;
+        this.gesture.lastDist = info.dist;
+        this.gesture.wasTwoFingerGesture = true;
+      } else {
+        this.gesture.mode = 'none';
+        this.gesture.movedDistance = 0;
+        this.gesture.wasTwoFingerGesture = false;
       }
     });
 
-    this.canvas.addEventListener('pointermove', (e) => {
-      if (!this.pointers.has(e.pointerId)) {
-        this.hoverTile = this.screenToTile(e.clientX, e.clientY);
+    canvas.addEventListener('pointermove', e => {
+      if (!this.pointers.has(e.pointerId)) return;
+      const prev = this.pointers.get(e.pointerId);
+      const dxSingle = e.clientX - prev.x;
+      const dySingle = e.clientY - prev.y;
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this.pointers.size >= 2) {
+        const info = getTwoPointersInfo();
+
+        const moveX = info.cx - this.gesture.lastCenterX;
+        const moveY = info.cy - this.gesture.lastCenterY;
+        this.camera.x -= moveX / this.camera.zoom;
+        this.camera.y -= moveY / this.camera.zoom;
+
+        const zoomFactor = info.dist / (this.gesture.lastDist || info.dist);
+        const oldZoom = this.camera.zoom;
+        const newZoom = Math.max(
+          this.camera.minZoom,
+          Math.min(this.camera.maxZoom, oldZoom * zoomFactor)
+        );
+
+        if (newZoom !== oldZoom) {
+          const rect = canvas.getBoundingClientRect();
+          const localX = info.cx - rect.left;
+          const localY = info.cy - rect.top;
+
+          const worldX = localX / oldZoom + this.camera.x;
+          const worldY = localY / oldZoom + this.camera.y;
+
+          this.camera.zoom = newZoom;
+          this.camera.x = worldX - localX / newZoom;
+          this.camera.y = worldY - localY / newZoom;
+        }
+
+        this.gesture.lastCenterX = info.cx;
+        this.gesture.lastCenterY = info.cy;
+        this.gesture.lastDist = info.dist;
+        this.gesture.wasTwoFingerGesture = true;
+      } else if (this.pointers.size === 1 && !this.gesture.wasTwoFingerGesture) {
+        this.gesture.movedDistance += Math.hypot(dxSingle, dySingle);
+      }
+    });
+
+    const handlePointerUp = e => {
+      const hadPointer = this.pointers.has(e.pointerId);
+      const wasTwoFinger = this.gesture.wasTwoFingerGesture;
+      const moved = this.gesture.movedDistance;
+
+      this.pointers.delete(e.pointerId);
+
+      if (this.pointers.size >= 2) {
+        const info = getTwoPointersInfo();
+        this.gesture.lastCenterX = info.cx;
+        this.gesture.lastCenterY = info.cy;
+        this.gesture.lastDist = info.dist;
         return;
       }
 
-      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-      if (this.pointers.size === 1 && this.lastPanPos) {
-        const dx = e.clientX - this.lastPanPos.x;
-        const dy = e.clientY - this.lastPanPos.y;
-        if (Math.hypot(dx, dy) > 4) this.movedDuringGesture = true;
-        this.camX -= dx / this.zoom;
-        this.camY -= dy / this.zoom;
-        this.lastPanPos = { x: e.clientX, y: e.clientY };
-        this.clampCamera();
-      } else if (this.pointers.size === 2) {
-        this.movedDuringGesture = true;
-        const pts = Array.from(this.pointers.values());
-        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        const center = {
-          x: (pts[0].x + pts[1].x) / 2,
-          y: (pts[0].y + pts[1].y) / 2
-        };
-
-        if (this.lastPinchDist && dist > 0) {
-          const factor = dist / this.lastPinchDist;
-          this.zoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.zoom * factor));
-        }
-
-        if (this.lastPanPos) {
-          this.camX -= (center.x - this.lastPanPos.x) / this.zoom;
-          this.camY -= (center.y - this.lastPanPos.y) / this.zoom;
-          this.clampCamera();
-        }
-
-        this.lastPinchDist = dist;
-        this.lastPanPos = center;
-      }
-
-      this.hoverTile = this.screenToTile(e.clientX, e.clientY);
-    });
-
-    const releasePointer = (e) => {
-      const wasTap = !this.movedDuringGesture && this.pointers.size === 1;
-      const tapPos = { x: e.clientX, y: e.clientY };
-      this.pointers.delete(e.pointerId);
-
-      if (wasTap) {
-        const tile = this.screenToTile(tapPos.x, tapPos.y);
-        if (tile) {
-          this.hoverTile = tile;
-          if (this.onTileTap) this.onTileTap(tile);
-        }
-      }
-
       if (this.pointers.size === 1) {
-        const onlyPt = Array.from(this.pointers.values())[0];
-        this.lastPanPos = { x: onlyPt.x, y: onlyPt.y };
-        this.lastPinchDist = null;
-      } else if (this.pointers.size === 0) {
-        this.lastPanPos = null;
-        this.lastPinchDist = null;
+        this.gesture.mode = 'none';
+        this.gesture.movedDistance = 999;
+        return;
+      }
+
+      this.gesture.mode = 'none';
+      if (!hadPointer || wasTwoFinger || moved > 10) {
+        this.gesture.movedDistance = 0;
+        this.gesture.wasTwoFingerGesture = false;
+        return;
+      }
+
+      this.gesture.movedDistance = 0;
+      this.gesture.wasTwoFingerGesture = false;
+
+      const { tileX, tileY } = this.screenToTile(e.clientX, e.clientY, canvas);
+      const clickedBuilding = this.getBuildingAt(tileX, tileY);
+      const plot = this.getPlotAt(tileX, tileY);
+      const tool = typeof getToolMode === 'function' ? getToolMode() : { type: 'build', defId: null };
+
+      if (tool.type === 'remove') {
+        if (clickedBuilding && this.onRemoveBuilding) {
+          this.onRemoveBuilding(clickedBuilding, tileX, tileY);
+        }
+        return;
+      }
+
+      if (plot && !plot.unlocked) {
+        if (this.onSelectLockedPlot) {
+          this.onSelectLockedPlot(plot, this.getNextPlotPrice());
+        }
+        return;
+      }
+
+      if (tool.type === 'build' && tool.defId) {
+        const def = GameRegistry.getBuilding(tool.defId);
+        if (def && this.onPlaceBuilding) {
+          this.onPlaceBuilding(def, tileX, tileY, clickedBuilding);
+          return;
+        }
+      }
+
+      if (clickedBuilding && this.onSelectBuilding) {
+        this.onSelectBuilding(clickedBuilding);
       }
     };
 
-    this.canvas.addEventListener('pointerup', releasePointer);
-    this.canvas.addEventListener('pointercancel', releasePointer);
+    canvas.addEventListener('pointerup', handlePointerUp);
+    canvas.addEventListener('pointercancel', handlePointerUp);
 
-    this.canvas.addEventListener('wheel', (e) => {
+    canvas.addEventListener('wheel', e => {
       e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const localX = e.clientX - rect.left;
+      const localY = e.clientY - rect.top;
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      this.zoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.zoom * factor));
+      const oldZoom = this.camera.zoom;
+      const newZoom = Math.max(this.camera.minZoom, Math.min(this.camera.maxZoom, oldZoom * factor));
+      if (newZoom === oldZoom) return;
+
+      const worldX = localX / oldZoom + this.camera.x;
+      const worldY = localY / oldZoom + this.camera.y;
+      this.camera.zoom = newZoom;
+      this.camera.x = worldX - localX / newZoom;
+      this.camera.y = worldY - localY / newZoom;
     }, { passive: false });
   }
 
-  getTileColor(type) {
-    switch (type) {
-      case 0: return '#1d4ed8';
-      case 1: return '#d6b87c';
-      case 2: return '#3b7a3e';
-      case 3: return '#5b6470';
-      default: return '#2c3540';
-    }
-  }
+  render(ctx, canvas, utilitySystem) {
+    if (!ctx || !canvas) return;
 
-  render() {
-    const ctx = this.ctx;
-    ctx.fillStyle = '#0f1319';
-    ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
+    ctx.fillStyle = '#131923';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     ctx.save();
-    ctx.translate(this.viewWidth / 2, this.viewHeight / 2);
-    ctx.scale(this.zoom, this.zoom);
-    ctx.translate(-this.camX, -this.camY);
+    ctx.scale(this.camera.zoom, this.camera.zoom);
+    ctx.translate(-this.camera.x, -this.camera.y);
 
-    const ts = this.baseTileSize;
-    const topLeft = this.screenToWorld(0, 0);
-    const botRight = this.screenToWorld(this.viewWidth, this.viewHeight);
+    const ts = this.tileSize;
 
-    const startX = Math.max(0, Math.floor(topLeft.wx / ts));
-    const endX = Math.min(this.width - 1, Math.ceil(botRight.wx / ts));
-    const startY = Math.max(0, Math.floor(topLeft.wy / ts));
-    const endY = Math.min(this.height - 1, Math.ceil(botRight.wy / ts));
+    // Видимый прямоугольник в мировых координатах (важно для больших карт 512×512 и 1024×1024)
+    const minX = Math.max(0, Math.floor(this.camera.x / ts) - 1);
+    const maxX = Math.min(this.width, Math.ceil((this.camera.x + canvas.width / this.camera.zoom) / ts) + 1);
+    const minY = Math.max(0, Math.floor(this.camera.y / ts) - 1);
+    const maxY = Math.min(this.height, Math.ceil((this.camera.y + canvas.height / this.camera.zoom) / ts) + 1);
 
-    for (let y = startY; y <= endY; y++) {
-      for (let x = startX; x <= endX; x++) {
-        const type = this.tiles[y * this.width + x];
-        ctx.fillStyle = this.getTileColor(type);
-        ctx.fillRect(x * ts, y * ts, ts + 0.5, ts + 0.5);
+    ctx.fillStyle = '#18202c';
+    ctx.fillRect(minX * ts, minY * ts, (maxX - minX) * ts, (maxY - minY) * ts);
 
-        if (this.zoom >= 0.7) {
-          ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
-          ctx.lineWidth = 1;
-          ctx.strokeRect(x * ts + 0.5, y * ts + 0.5, ts - 1, ts - 1);
-        }
+    // Месторождения в видимой области
+    for (let y = minY; y < maxY; y++) {
+      for (let x = minX; x < maxX; x++) {
+        const dep = this.deposits[y * this.width + x];
+        if (!dep) continue;
+        const res = GameRegistry.getAllResources().find(r => r.depositType === dep);
+        ctx.fillStyle = res?.color || '#8b6f5c';
+        ctx.globalAlpha = 0.45;
+        ctx.fillRect(x * ts + 1, y * ts + 1, ts - 2, ts - 2);
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    // Сетка при достаточном увеличении
+    if (this.camera.zoom >= 1.1) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 0.5;
+      for (let x = minX; x <= maxX; x++) {
+        ctx.beginPath();
+        ctx.moveTo(x * ts, minY * ts);
+        ctx.lineTo(x * ts, maxY * ts);
+        ctx.stroke();
+      }
+      for (let y = minY; y <= maxY; y++) {
+        ctx.beginPath();
+        ctx.moveTo(minX * ts, y * ts);
+        ctx.lineTo(maxX * ts, y * ts);
+        ctx.stroke();
       }
     }
 
-    // Отрисовка построенных зданий
-    for (const b of this.buildings) {
-      const def = GameRegistry.getBuilding(b.defId);
+    // Постройки и деревья (один общий механизм рендера)
+    for (const inst of this.buildings) {
+      if (
+        inst.x + inst.width < minX ||
+        inst.x > maxX ||
+        inst.y + inst.height < minY ||
+        inst.y > maxY
+      ) {
+        continue;
+      }
+
+      const def = GameRegistry.getBuilding(inst.defId);
       if (!def) continue;
 
-      if (typeof def.draw === 'function') {
-        def.draw(ctx, b, ts);
-      } else {
-        ctx.fillStyle = def.color || '#94a3b8';
-        for (const c of b.cells) {
-          ctx.fillRect((b.x + c.x) * ts + 2, (b.y + c.y) * ts + 2, ts - 4, ts - 4);
-        }
+      if (def.isTree) {
+        const cx = (inst.x + 0.5) * ts;
+        const cy = (inst.y + 0.5) * ts;
+        ctx.fillStyle = def.color || '#22c55e';
+        ctx.beginPath();
+        ctx.arc(cx, cy, ts * 0.36, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#14532d';
+        ctx.lineWidth = 0.7;
+        ctx.stroke();
+        continue;
       }
+
+      const st = utilitySystem?.getOrCreateBuildingState(inst.uid, def);
+      ctx.fillStyle = def.color || '#7c8aa6';
+      ctx.fillRect(inst.x * ts, inst.y * ts, def.width * ts, def.height * ts);
+
+      if (st?.status === 'half') {
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1.5;
+      } else if (st?.status === 'closed') {
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 1.5;
+      } else {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 0.8;
+      }
+      ctx.strokeRect(inst.x * ts, inst.y * ts, def.width * ts, def.height * ts);
     }
 
-    // Предпросмотр постройки или выделение клетки
-    if (this.hoverTile && this.buildMode) {
-      const def = GameRegistry.getBuilding(this.buildMode.defId);
-      if (def) {
-        const cells = getRotatedCells(def, this.buildMode.rotation);
-        const ok = this.canPlaceBuilding(
-          this.buildMode.defId,
-          this.hoverTile.tx,
-          this.hoverTile.ty,
-          this.buildMode.rotation
-        );
-
-        ctx.fillStyle = ok ? 'rgba(34, 197, 94, 0.45)' : 'rgba(239, 68, 68, 0.45)';
-        ctx.strokeStyle = ok ? '#4ade80' : '#f87171';
-        ctx.lineWidth = 2 / this.zoom;
-
-        for (const c of cells) {
-          const gx = (this.hoverTile.tx + c.x) * ts;
-          const gy = (this.hoverTile.ty + c.y) * ts;
-          ctx.fillRect(gx + 1, gy + 1, ts - 2, ts - 2);
-          ctx.strokeRect(gx + 1, gy + 1, ts - 2, ts - 2);
-        }
+    // Участки 32×32
+    const nextPrice = this.getNextPlotPrice();
+    for (const plot of this.plots) {
+      if (plot.x + plot.w < minX || plot.x > maxX || plot.y + plot.h < minY || plot.y > maxY) {
+        continue;
       }
-    } else if (this.hoverTile) {
-      ctx.strokeStyle = this.bulldozeMode ? '#f87171' : '#ffffff';
-      ctx.lineWidth = 2 / this.zoom;
-      ctx.strokeRect(
-        this.hoverTile.tx * ts + 1,
-        this.hoverTile.ty * ts + 1,
-        ts - 2,
-        ts - 2
-      );
+
+      if (!plot.unlocked) {
+        ctx.fillStyle = 'rgba(7, 10, 16, 0.65)';
+        ctx.fillRect(plot.x * ts, plot.y * ts, plot.w * ts, plot.h * ts);
+
+        ctx.strokeStyle = 'rgba(248, 113, 113, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(plot.x * ts, plot.y * ts, plot.w * ts, plot.h * ts);
+
+        ctx.fillStyle = '#fca5a5';
+        ctx.font = 'bold 6px sans-serif';
+        ctx.fillText(`$${Math.round(nextPrice / 1000)}k`, plot.x * ts + 2, plot.y * ts + 7);
+      } else {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(plot.x * ts, plot.y * ts, plot.w * ts, plot.h * ts);
+      }
     }
 
     ctx.restore();
+  }
+
+  exportState() {
+    return {
+      width: this.width,
+      height: this.height,
+      nextUid: this.nextUid,
+      boughtPlotsCount: this.boughtPlotsCount,
+      buildings: this.buildings.map(b => ({ ...b })),
+      deposits: [...this.deposits],
+      unlockedPlots: this.plots.map(p => ({ id: p.id, unlocked: p.unlocked })),
+      camera: { ...this.camera }
+    };
+  }
+
+  importState(data) {
+    if (!data) return;
+    this.nextUid = data.nextUid || 1;
+    this.boughtPlotsCount = data.boughtPlotsCount || 0;
+    if (Array.isArray(data.deposits) && data.deposits.length === this.width * this.height) {
+      this.deposits = [...data.deposits];
+    }
+    if (Array.isArray(data.unlockedPlots)) {
+      const mapUnlocked = new Map(data.unlockedPlots.map(u => [u.id, u.unlocked]));
+      for (const p of this.plots) {
+        if (mapUnlocked.has(p.id)) p.unlocked = Boolean(mapUnlocked.get(p.id));
+      }
+    }
+    if (data.camera) {
+      this.camera.x = data.camera.x ?? this.camera.x;
+      this.camera.y = data.camera.y ?? this.camera.y;
+      this.camera.zoom = data.camera.zoom ?? this.camera.zoom;
+    }
+
+    this.grid.fill(null);
+    this.buildings = [];
+    for (const b of (data.buildings || [])) {
+      const def = GameRegistry.getBuilding(b.defId);
+      if (!def) continue;
+      const cells = b.cells || def.cells;
+      const inst = {
+        uid: b.uid,
+        defId: b.defId,
+        x: b.x,
+        y: b.y,
+        cells: cells.map(c => ({ x: c.x, y: c.y }))
+      };
+      for (const c of inst.cells) {
+        const gx = inst.x + c.x;
+        const gy = inst.y + c.y;
+        if (gx >= 0 && gy >= 0 && gx < this.width && gy < this.height) {
+          this.grid[gy * this.width + gx] = inst;
+        }
+      }
+      this.buildings.push(inst);
+    }
   }
 }
