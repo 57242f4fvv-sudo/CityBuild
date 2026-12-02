@@ -59,23 +59,6 @@ const STARTER_CONTENT = {
       supply: { electricity: 1200 }
     },
     {
-      id: 'park',
-      name: 'Сквер',
-      category: 'parks',
-      size: '2x2',
-      cost: 300,
-      upkeep: 8,
-      color: '#16a34a',
-      resizable: true,
-      dragArea: true,
-      snapToGrid: true,
-      maxWidth: 32,
-      maxHeight: 32,
-      serviceType: 'parks',
-      parkRadius: 5,
-      needs: { water: 80, electricity: 10 }
-    },
-    {
       id: 'ambulance_station',
       name: 'Станция скорой помощи',
       category: 'services',
@@ -104,6 +87,7 @@ function bootstrap() {
 
     let selectedSize = WORLD_SIZES[1];
     let showSizeMenu = true;
+    let panelCollapsed = false;
     let toolMode = { type: 'build', defId: 'tree' };
     let selectedLockedPlot = null;
     let statusMessage = '';
@@ -257,15 +241,18 @@ function bootstrap() {
       const deltaColor = delta >= 0 ? '#4ade80' : '#f87171';
 
       const buildButtonsHtml = GameRegistry.getAllBuildings()
+        .filter(b => b.id !== 'tree_oak')
         .map(b => {
           const active = toolMode.type === 'build' && toolMode.defId === b.id ? 'active-btn' : '';
-          return `<button type="button" class="build-btn ${active}" data-def-id="${b.id}">${b.name} ($${b.cost})</button>`;
+          return `<button type="button" class="build-btn ${active}" data-def-id="${b.id}" style="flex:0 0 auto;">${b.name} ($${b.cost})</button>`;
         })
         .join('');
 
       const removeActive = toolMode.type === 'remove' ? 'active-btn' : '';
-      const removeBtnHtml = `<button type="button" class="build-btn ${removeActive}" data-tool="remove">Убрать (снести/дерево)</button>`;
-      const sizeMenuBtnHtml = `<button type="button" class="speed-btn" data-open-sizes="1">Размер (${map.width}×${map.height})</button>`;
+      const removeBtnHtml = `<button type="button" class="build-btn ${removeActive}" data-tool="remove" style="flex:0 0 auto;">Убрать</button>`;
+      const rotateBtnHtml = `<button type="button" class="speed-btn" data-rotate-ghost="1">↻ ${(map.ghost.rotation || 0) * 90}°</button>`;
+      const sizeMenuBtnHtml = `<button type="button" class="speed-btn" data-open-sizes="1">${map.width}×${map.height}</button>`;
+      const collapseBtnHtml = `<button type="button" class="speed-btn" data-toggle-panel="1">${panelCollapsed ? '▼ Меню' : '▲ Скрыть'}</button>`;
 
       const speeds = [0, 1, 2, 3, 5];
       const speedHtml = speeds
@@ -278,24 +265,36 @@ function bootstrap() {
 
       const nextPlotPrice = map.getNextPlotPrice();
       const plotBtnHtml = selectedLockedPlot && !selectedLockedPlot.unlocked
-        ? `<button type="button" class="build-btn active-btn" data-buy-plot="${selectedLockedPlot.id}">Купить участок #${selectedLockedPlot.id} (32×32) за $${nextPlotPrice.toLocaleString('ru-RU')}</button>`
-        : `<span class="hud-hint">След. участок 32×32: $${nextPlotPrice.toLocaleString('ru-RU')}</span>`;
+        ? `<button type="button" class="build-btn active-btn" data-buy-plot="${selectedLockedPlot.id}">Купить участок #${selectedLockedPlot.id} за $${nextPlotPrice.toLocaleString('ru-RU')}</button>`
+        : `<span class="hud-hint">Участок: $${nextPlotPrice.toLocaleString('ru-RU')}</span>`;
 
       const msgHtml = statusMessage
         ? `<div class="hud-hint" style="color:#fbbf24;">${statusMessage}</div>`
-        : `<div class="hud-hint">Плавное наведение в пикселях · 2 пальца — двигать/зумить · 1 тап — поставить/убрать</div>`;
+        : '';
+
+      if (panelCollapsed) {
+        debugPanel.innerHTML = `
+          <div class="hud-top" style="margin-bottom:0;align-items:center;">
+            <span><strong>$${Math.floor(economy.money).toLocaleString('ru-RU')}</strong> <small style="color:${deltaColor};">(${deltaSign}$${delta})</small></span>
+            <span><strong>${dateStr}</strong></span>
+            <span>Жит: <strong>${residents}</strong></span>
+            ${collapseBtnHtml}
+          </div>
+          ${msgHtml}
+        `;
+        return;
+      }
 
       debugPanel.innerHTML = `
         <div class="hud-top">
           <span><strong>$${Math.floor(economy.money).toLocaleString('ru-RU')}</strong> <small style="color:${deltaColor};">(${deltaSign}$${delta}/сут)</small></span>
           <span><strong>${dateStr}</strong></span>
-          <span>Жителей: <strong>${residents}</strong></span>
-          <span>Радость: <strong>${utilities.cityHappiness ?? 100}%</strong></span>
-          <span>Объектов: <strong>${builtCount}</strong> (${typesCount} тип. / ${resCount} рес.)</span>
+          <span>Жит: <strong>${residents}</strong> · Рад: <strong>${utilities.cityHappiness ?? 100}%</strong></span>
+          ${collapseBtnHtml}
         </div>
-        <div class="hud-row">${speedHtml}${sizeMenuBtnHtml}</div>
-        <div class="hud-row">${buildButtonsHtml}${removeBtnHtml}</div>
-        <div class="hud-row">${plotBtnHtml}</div>
+        <div class="hud-row">${speedHtml}${rotateBtnHtml}${sizeMenuBtnHtml}${removeBtnHtml}</div>
+        <div class="hud-row" style="flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px;">${buildButtonsHtml}</div>
+        <div class="hud-row" style="margin-bottom:0;align-items:center;">${plotBtnHtml}</div>
         ${msgHtml}
       `;
     }
@@ -319,6 +318,18 @@ function bootstrap() {
         if (e.target.closest('button[data-start-world]')) {
           showSizeMenu = false;
           initWorld(selectedSize.w, selectedSize.h);
+          return;
+        }
+
+        if (e.target.closest('button[data-toggle-panel]')) {
+          panelCollapsed = !panelCollapsed;
+          renderHUD();
+          return;
+        }
+
+        if (e.target.closest('button[data-rotate-ghost]')) {
+          if (map) map.rotateGhost(1);
+          renderHUD();
           return;
         }
 
