@@ -1,4 +1,4 @@
-import { GameRegistry, TILE_SIZE_PX } from './registry.js';
+import { GameRegistry, TILE_SIZE_PX, rotateCells90, rotateRects90 } from './registry.js';
 import { generateDeposits } from './worldgen.js';
 
 export const PLOT_BASE_PRICE = 200000;
@@ -21,24 +21,29 @@ function normalizeDef(rawDef) {
     }
   }
 
+  const rotation = ((Number(def.rotation) || 0) % 4 + 4) % 4;
   let cells;
   if (Array.isArray(def.cells) && def.cells.length > 0) {
-    cells = def.cells.map(c => ({ x: Number(c.x) || 0, y: Number(c.y) || 0 }));
-    const maxX = Math.max(...cells.map(c => c.x));
-    const maxY = Math.max(...cells.map(c => c.y));
-    widthCells = Math.max(widthCells, maxX + 1);
-    heightCells = Math.max(heightCells, maxY + 1);
+    const rot = rotateCells90(def.cells, rotation);
+    cells = rot.cells;
+    widthCells = rot.width;
+    heightCells = rot.height;
   } else {
-    cells = [];
+    const baseCells = [];
     for (let y = 0; y < heightCells; y++) {
       for (let x = 0; x < widthCells; x++) {
-        cells.push({ x, y });
+        baseCells.push({ x, y });
       }
     }
+    const rot = rotateCells90(baseCells, rotation);
+    cells = rot.cells;
+    widthCells = rot.width;
+    heightCells = rot.height;
   }
 
   return {
     ...def,
+    rotation,
     width: widthCells,
     height: heightCells,
     cells
@@ -114,7 +119,8 @@ export class GameMap {
       active: false,
       worldX: 0,
       worldY: 0,
-      defId: null
+      defId: null,
+      rotation: 0
     };
 
     this.dragArea = {
@@ -241,6 +247,21 @@ export class GameMap {
       return [{ x: pxX, y: pxY, w: defOrInst.pxW, h: defOrInst.pxH }];
     }
 
+    const rawRects = Array.isArray(defOrInst?.shapeRects) && defOrInst.shapeRects.length > 0
+      ? defOrInst.shapeRects
+      : (Array.isArray(defOrInst?.rects) && defOrInst.rects.length > 0
+          ? defOrInst.rects
+          : null);
+
+    if (rawRects) {
+      return rawRects.map(r => ({
+        x: pxX + (Number(r.pxX ?? r.x ?? 0) || 0),
+        y: pxY + (Number(r.pxY ?? r.y ?? 0) || 0),
+        w: Math.max(1, Number(r.pxW ?? r.w ?? ts) || ts),
+        h: Math.max(1, Number(r.pxH ?? r.h ?? ts) || ts)
+      }));
+    }
+
     const shapeCells = Array.isArray(defOrInst?.shapeCells) && defOrInst.shapeCells.length > 0
       ? defOrInst.shapeCells
       : (Array.isArray(defOrInst?.cells) && defOrInst.cells.length > 0
@@ -363,10 +384,51 @@ export class GameMap {
     return cells;
   }
 
+  getOrientedDef(rawDef, rotation = 0) {
+    const base = normalizeDef(rawDef);
+    if (!base) return null;
+    const rotStep = ((Number(rotation) || 0) % 4 + 4) % 4;
+    if (base.rotatable === false || rotStep === 0) {
+      return { ...base, rotation: 0 };
+    }
+    if (Array.isArray(base.shapeRects) && base.shapeRects.length > 0) {
+      const rotR = rotateRects90(base.shapeRects, rotStep, this.tileSize);
+      const rotC = rotateCells90(base.cells, rotStep);
+      return {
+        ...base,
+        rotation: rotStep,
+        width: rotR.width,
+        height: rotR.height,
+        pixelWidth: rotR.pixelWidth,
+        pixelHeight: rotR.pixelHeight,
+        shapeRects: rotR.rects.map(r => ({ ...r })),
+        cells: rotC.cells,
+        shapeCells: rotC.cells.map(c => ({ ...c }))
+      };
+    }
+    const rot = rotateCells90(base.cells, rotStep);
+    return {
+      ...base,
+      rotation: rotStep,
+      width: rot.width,
+      height: rot.height,
+      pixelWidth: rot.width * this.tileSize,
+      pixelHeight: rot.height * this.tileSize,
+      cells: rot.cells,
+      shapeCells: rot.cells.map(c => ({ ...c }))
+    };
+  }
+
+  rotateGhost(delta = 1) {
+    const current = Number(this.ghost.rotation) || 0;
+    this.ghost.rotation = ((current + (Number(delta) || 1)) % 4 + 4) % 4;
+    return this.ghost.rotation;
+  }
+
   getFootprintCells(def, pxX, pxY, overridePxW = null, overridePxH = null) {
     const rects = this.getShapeRects(def, pxX, pxY, overridePxW, overridePxH);
-    const pxW = overridePxW ?? def.width * this.tileSize;
-    const pxH = overridePxH ?? def.height * this.tileSize;
+    const pxW = overridePxW ?? (def.pixelWidth ?? def.width * this.tileSize);
+    const pxH = overridePxH ?? (def.pixelHeight ?? def.height * this.tileSize);
     const circle = def?.isTree ? getTreeCircle(pxX, pxY, pxW, pxH) : null;
     const cells = this.getFootprintCellsFromRects(rects, Boolean(def?.isTree), circle);
     const minTX = Math.floor(pxX / this.tileSize);
@@ -374,8 +436,8 @@ export class GameMap {
     return { cells, rects, circle, pxW, pxH, minTX, minTY };
   }
 
-  canPlaceAtWorldPx(rawDef, pxX, pxY, { ignoreLock = false, overridePxW = null, overridePxH = null } = {}) {
-    const def = normalizeDef(rawDef);
+  canPlaceAtWorldPx(rawDef, pxX, pxY, { ignoreLock = false, overridePxW = null, overridePxH = null, rotation = 0 } = {}) {
+    const def = this.getOrientedDef(rawDef, rotation);
     if (!def) return { ok: false, reason: 'ÐÐµ Ð²ÑÐ±ÑÐ°Ð½Ð¾ Ð·Ð´Ð°Ð½Ð¸Ðµ' };
 
     const { cells, rects, circle, pxW, pxH } = this.getFootprintCells(def, pxX, pxY, overridePxW, overridePxH);
@@ -502,6 +564,7 @@ export class GameMap {
     const inst = {
       uid: this.nextUid++,
       defId: def.id,
+      rotation: def.rotation || 0,
       isAreaInst: Boolean(options.overridePxW !== null && options.overridePxH !== null && options.overridePxW !== undefined && options.overridePxH !== undefined),
       pxX,
       pxY,
@@ -648,7 +711,8 @@ export class GameMap {
         this.ghost.active = false;
         return;
       }
-      const def = normalizeDef(tool.defId);
+      const rot = tool.rotation ?? this.ghost.rotation ?? 0;
+      const def = this.getOrientedDef(tool.defId, rot);
       if (!def || isDragAreaTool(tool, def)) {
         this.ghost.active = false;
         return;
@@ -656,8 +720,11 @@ export class GameMap {
       const { worldX, worldY } = this.screenToWorld(clientX, clientY, canvas);
       this.ghost.active = true;
       this.ghost.defId = def.id;
-      this.ghost.worldX = worldX - (def.width * this.tileSize) * 0.5;
-      this.ghost.worldY = worldY - (def.height * this.tileSize) * 0.5;
+      this.ghost.rotation = def.rotation || 0;
+      const gW = def.pixelWidth ?? (def.width * this.tileSize);
+      const gH = def.pixelHeight ?? (def.height * this.tileSize);
+      this.ghost.worldX = worldX - gW * 0.5;
+      this.ghost.worldY = worldY - gH * 0.5;
     };
 
     const onDown = e => {
@@ -871,17 +938,20 @@ export class GameMap {
       }
 
       if (currentMode === 'drag_building' && tool.type === 'build' && tool.defId) {
-        const def = normalizeDef(tool.defId);
+        const rot = tool.rotation ?? this.ghost.rotation ?? 0;
+        const def = this.getOrientedDef(tool.defId, rot);
+        const bW = def?.pixelWidth ?? ((def?.width || 1) * this.tileSize);
+        const bH = def?.pixelHeight ?? ((def?.height || 1) * this.tileSize);
         const placeX = this.ghost.active
           ? this.ghost.worldX
-          : worldX - (def.width * this.tileSize) * 0.5;
+          : worldX - bW * 0.5;
         const placeY = this.ghost.active
           ? this.ghost.worldY
-          : worldY - (def.height * this.tileSize) * 0.5;
+          : worldY - bH * 0.5;
         this.ghost.active = false;
 
         if (def && this.onPlaceBuilding) {
-          const check = this.canPlaceAtWorldPx(def, placeX, placeY);
+          const check = this.canPlaceAtWorldPx(def, placeX, placeY, { rotation: def.rotation || 0 });
           if (!check.ok && check.lockedPlot) {
             if (moved <= 14 && this.onSelectLockedPlot) {
               this.onSelectLockedPlot(check.lockedPlot, this.getNextPlotPrice());
@@ -1095,9 +1165,9 @@ export class GameMap {
     }
 
     if (this.ghost.active && this.ghost.defId) {
-      const gDef = normalizeDef(this.ghost.defId);
+      const gDef = this.getOrientedDef(this.ghost.defId, this.ghost.rotation || 0);
       if (gDef) {
-        const check = this.canPlaceAtWorldPx(gDef, this.ghost.worldX, this.ghost.worldY);
+        const check = this.canPlaceAtWorldPx(gDef, this.ghost.worldX, this.ghost.worldY, { rotation: gDef.rotation || 0 });
         ctx.save();
         ctx.globalAlpha = 0.65;
         if (gDef.isTree) {
@@ -1222,7 +1292,7 @@ export class GameMap {
     this.grid.fill(null);
     this.buildings = [];
     for (const b of (data.buildings || [])) {
-      const def = normalizeDef(b.defId);
+      const def = this.getOrientedDef(b.defId, b.rotation || 0);
       if (!def) continue;
       const pxX = b.pxX ?? (b.x || 0) * this.tileSize;
       const pxY = b.pxY ?? (b.y || 0) * this.tileSize;
@@ -1235,6 +1305,7 @@ export class GameMap {
       const inst = {
         uid: b.uid,
         defId: def.id,
+        rotation: b.rotation || def.rotation || 0,
         isAreaInst: Boolean(b.isAreaInst),
         pxX,
         pxY,
