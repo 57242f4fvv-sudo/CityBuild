@@ -242,9 +242,6 @@ export class GameMap {
       if (this.hasRoad(c.x, c.y)) {
         return { ok: false, reason: 'ÐÐ° ÐºÐ»ÐµÑÐºÐµ Ð´Ð¾ÑÐ¾Ð³Ð° â ÑÐ½Ð°ÑÐ°Ð»Ð° ÑÐ±ÐµÑÐ¸ ÐµÑ' };
       }
-      if (this.grid[c.y * this.width + c.x]) {
-        return { ok: false, reason: 'ÐÐ»ÐµÑÐºÐ° ÑÐµÑÐºÐ¸ ÑÐ¶Ðµ Ð·Ð°Ð½ÑÑÐ°' };
-      }
     }
 
     const eps = 0.01;
