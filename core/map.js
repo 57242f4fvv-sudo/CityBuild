@@ -39,6 +39,8 @@ export class GameMap {
       wasTwoFingerGesture: false
     };
 
+    this._boundCanvasHandlers = null;
+
     this.onSelectBuilding = options.onSelectBuilding || null;
     this.onPlaceBuilding = options.onPlaceBuilding || null;
     this.onRemoveBuilding = options.onRemoveBuilding || null;
@@ -189,18 +191,33 @@ export class GameMap {
 
   screenToTile(clientX, clientY, canvas) {
     const rect = canvas.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
-    const scale = this.tileSize * this.camera.zoom;
+    const scaleX = canvas.width / Math.max(1, rect.width);
+    const scaleY = canvas.height / Math.max(1, rect.height);
+    const sx = (clientX - rect.left) * scaleX;
+    const sy = (clientY - rect.top) * scaleY;
+    const tileScreenSize = this.tileSize * this.camera.zoom;
+
     return {
-      tileX: Math.floor((sx + this.camera.x * this.camera.zoom) / scale),
-      tileY: Math.floor((sy + this.camera.y * this.camera.zoom) / scale)
+      tileX: Math.floor((sx + this.camera.x * this.camera.zoom) / tileScreenSize),
+      tileY: Math.floor((sy + this.camera.y * this.camera.zoom) / tileScreenSize)
     };
   }
 
   attachCanvasControls(canvas, getToolMode) {
     if (!canvas) return;
     canvas.style.touchAction = 'none';
+
+    if (this._boundCanvasHandlers) {
+      const old = this._boundCanvasHandlers;
+      canvas.removeEventListener('pointerdown', old.onDown);
+      canvas.removeEventListener('pointermove', old.onMove);
+      canvas.removeEventListener('pointerup', old.onUp);
+      canvas.removeEventListener('pointercancel', old.onUp);
+      canvas.removeEventListener('wheel', old.onWheel);
+    }
+
+    const activeTapPointers = new Set();
+    let tapHandledForCurrentGesture = false;
 
     const getTwoPointersInfo = () => {
       const pts = Array.from(this.pointers.values());
@@ -215,9 +232,11 @@ export class GameMap {
       };
     };
 
-    canvas.addEventListener('pointerdown', e => {
+    const onDown = e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
       canvas.setPointerCapture?.(e.pointerId);
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      activeTapPointers.add(e.pointerId);
 
       if (this.pointers.size >= 2) {
         const info = getTwoPointersInfo();
@@ -226,14 +245,16 @@ export class GameMap {
         this.gesture.lastCenterY = info.cy;
         this.gesture.lastDist = info.dist;
         this.gesture.wasTwoFingerGesture = true;
+        tapHandledForCurrentGesture = true;
       } else {
         this.gesture.mode = 'none';
         this.gesture.movedDistance = 0;
         this.gesture.wasTwoFingerGesture = false;
+        tapHandledForCurrentGesture = false;
       }
-    });
+    };
 
-    canvas.addEventListener('pointermove', e => {
+    const onMove = e => {
       if (!this.pointers.has(e.pointerId)) return;
       const prev = this.pointers.get(e.pointerId);
       const dxSingle = e.clientX - prev.x;
@@ -257,8 +278,10 @@ export class GameMap {
 
         if (newZoom !== oldZoom) {
           const rect = canvas.getBoundingClientRect();
-          const localX = info.cx - rect.left;
-          const localY = info.cy - rect.top;
+          const scaleX = canvas.width / Math.max(1, rect.width);
+          const scaleY = canvas.height / Math.max(1, rect.height);
+          const localX = (info.cx - rect.left) * scaleX;
+          const localY = (info.cy - rect.top) * scaleY;
 
           const worldX = localX / oldZoom + this.camera.x;
           const worldY = localY / oldZoom + this.camera.y;
@@ -272,41 +295,56 @@ export class GameMap {
         this.gesture.lastCenterY = info.cy;
         this.gesture.lastDist = info.dist;
         this.gesture.wasTwoFingerGesture = true;
+        tapHandledForCurrentGesture = true;
       } else if (this.pointers.size === 1 && !this.gesture.wasTwoFingerGesture) {
         this.gesture.movedDistance += Math.hypot(dxSingle, dySingle);
+        if (this.gesture.movedDistance > 10) {
+          tapHandledForCurrentGesture = true;
+        }
       }
-    });
+    };
 
-    const handlePointerUp = e => {
-      const hadPointer = this.pointers.has(e.pointerId);
+    const onUp = e => {
+      if (!this.pointers.has(e.pointerId)) return;
+      e.preventDefault?.();
+
       const wasTwoFinger = this.gesture.wasTwoFingerGesture;
       const moved = this.gesture.movedDistance;
+      const canTriggerTap =
+        activeTapPointers.has(e.pointerId) &&
+        !tapHandledForCurrentGesture &&
+        !wasTwoFinger &&
+        moved <= 10;
 
       this.pointers.delete(e.pointerId);
+      activeTapPointers.delete(e.pointerId);
 
       if (this.pointers.size >= 2) {
         const info = getTwoPointersInfo();
         this.gesture.lastCenterX = info.cx;
         this.gesture.lastCenterY = info.cy;
         this.gesture.lastDist = info.dist;
+        tapHandledForCurrentGesture = true;
         return;
       }
 
       if (this.pointers.size === 1) {
         this.gesture.mode = 'none';
         this.gesture.movedDistance = 999;
+        tapHandledForCurrentGesture = true;
         return;
       }
 
       this.gesture.mode = 'none';
-      if (!hadPointer || wasTwoFinger || moved > 10) {
-        this.gesture.movedDistance = 0;
-        this.gesture.wasTwoFingerGesture = false;
+      this.gesture.movedDistance = 0;
+      this.gesture.wasTwoFingerGesture = false;
+
+      if (!canTriggerTap) {
+        tapHandledForCurrentGesture = false;
         return;
       }
 
-      this.gesture.movedDistance = 0;
-      this.gesture.wasTwoFingerGesture = false;
+      tapHandledForCurrentGesture = true;
 
       const { tileX, tileY } = this.screenToTile(e.clientX, e.clientY, canvas);
       const clickedBuilding = this.getBuildingAt(tileX, tileY);
@@ -331,8 +369,8 @@ export class GameMap {
         const def = GameRegistry.getBuilding(tool.defId);
         if (def && this.onPlaceBuilding) {
           this.onPlaceBuilding(def, tileX, tileY, clickedBuilding);
-          return;
         }
+        return;
       }
 
       if (clickedBuilding && this.onSelectBuilding) {
@@ -340,14 +378,13 @@ export class GameMap {
       }
     };
 
-    canvas.addEventListener('pointerup', handlePointerUp);
-    canvas.addEventListener('pointercancel', handlePointerUp);
-
-    canvas.addEventListener('wheel', e => {
+    const onWheel = e => {
       e.preventDefault();
       const rect = canvas.getBoundingClientRect();
-      const localX = e.clientX - rect.left;
-      const localY = e.clientY - rect.top;
+      const scaleX = canvas.width / Math.max(1, rect.width);
+      const scaleY = canvas.height / Math.max(1, rect.height);
+      const localX = (e.clientX - rect.left) * scaleX;
+      const localY = (e.clientY - rect.top) * scaleY;
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
       const oldZoom = this.camera.zoom;
       const newZoom = Math.max(this.camera.minZoom, Math.min(this.camera.maxZoom, oldZoom * factor));
@@ -358,7 +395,14 @@ export class GameMap {
       this.camera.zoom = newZoom;
       this.camera.x = worldX - localX / newZoom;
       this.camera.y = worldY - localY / newZoom;
-    }, { passive: false });
+    };
+
+    this._boundCanvasHandlers = { onDown, onMove, onUp, onWheel };
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
   }
 
   render(ctx, canvas, utilitySystem) {
@@ -373,7 +417,6 @@ export class GameMap {
 
     const ts = this.tileSize;
 
-    // Видимый прямоугольник в мировых координатах (важно для больших карт 512×512 и 1024×1024)
     const minX = Math.max(0, Math.floor(this.camera.x / ts) - 1);
     const maxX = Math.min(this.width, Math.ceil((this.camera.x + canvas.width / this.camera.zoom) / ts) + 1);
     const minY = Math.max(0, Math.floor(this.camera.y / ts) - 1);
@@ -382,7 +425,6 @@ export class GameMap {
     ctx.fillStyle = '#18202c';
     ctx.fillRect(minX * ts, minY * ts, (maxX - minX) * ts, (maxY - minY) * ts);
 
-    // Месторождения в видимой области
     for (let y = minY; y < maxY; y++) {
       for (let x = minX; x < maxX; x++) {
         const dep = this.deposits[y * this.width + x];
@@ -395,7 +437,6 @@ export class GameMap {
     }
     ctx.globalAlpha = 1;
 
-    // Сетка при достаточном увеличении
     if (this.camera.zoom >= 1.1) {
       ctx.strokeStyle = 'rgba(255,255,255,0.06)';
       ctx.lineWidth = 0.5;
@@ -413,19 +454,18 @@ export class GameMap {
       }
     }
 
-    // Постройки и деревья (один общий механизм рендера)
     for (const inst of this.buildings) {
+      const def = GameRegistry.getBuilding(inst.defId);
+      if (!def) continue;
+
       if (
-        inst.x + inst.width < minX ||
+        inst.x + def.width < minX ||
         inst.x > maxX ||
-        inst.y + inst.height < minY ||
+        inst.y + def.height < minY ||
         inst.y > maxY
       ) {
         continue;
       }
-
-      const def = GameRegistry.getBuilding(inst.defId);
-      if (!def) continue;
 
       if (def.isTree) {
         const cx = (inst.x + 0.5) * ts;
@@ -457,7 +497,6 @@ export class GameMap {
       ctx.strokeRect(inst.x * ts, inst.y * ts, def.width * ts, def.height * ts);
     }
 
-    // Участки 32×32
     const nextPrice = this.getNextPlotPrice();
     for (const plot of this.plots) {
       if (plot.x + plot.w < minX || plot.x > maxX || plot.y + plot.h < minY || plot.y > maxY) {
