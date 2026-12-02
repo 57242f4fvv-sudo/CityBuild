@@ -179,11 +179,21 @@ function bootstrap() {
       renderHUD();
     }
 
+    let hudScheduled = false;
+    function scheduleHUD() {
+      if (hudScheduled) return;
+      hudScheduled = true;
+      queueMicrotask(() => {
+        hudScheduled = false;
+        renderHUD();
+      });
+    }
+
     engine.on('onDay', () => {
       if (!map || !utilities || !economy) return;
       utilities.evaluateDay?.(map);
       economy.evaluateDay?.(map, utilities, map);
-      renderHUD();
+      scheduleHUD();
     });
 
     window.addEventListener('resize', resizeCanvas);
