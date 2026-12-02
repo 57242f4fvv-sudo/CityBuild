@@ -438,7 +438,7 @@ export class GameMap {
 
   canPlaceAtWorldPx(rawDef, pxX, pxY, { ignoreLock = false, overridePxW = null, overridePxH = null, rotation = 0 } = {}) {
     const def = this.getOrientedDef(rawDef, rotation);
-    if (!def) return { ok: false, reason: 'ÐÐµ Ð²ÑÐ±ÑÐ°Ð½Ð¾ Ð·Ð´Ð°Ð½Ð¸Ðµ' };
+    if (!def) return { ok: false, reason: 'Не выбрано здание' };
 
     const { cells, rects, circle, pxW, pxH } = this.getFootprintCells(def, pxX, pxY, overridePxW, overridePxH);
 
@@ -449,26 +449,26 @@ export class GameMap {
         circle.cx + circle.r > this.worldWidthPx ||
         circle.cy + circle.r > this.worldHeightPx
       ) {
-        return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÐºÐ°ÑÑÑ' };
+        return { ok: false, reason: 'Выход за границы карты' };
       }
     } else {
       for (const r of rects) {
         if (r.x < 0 || r.y < 0 || r.x + r.w > this.worldWidthPx || r.y + r.h > this.worldHeightPx) {
-          return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÐºÐ°ÑÑÑ' };
+          return { ok: false, reason: 'Выход за границы карты' };
         }
       }
     }
 
     for (const c of cells) {
       if (c.x < 0 || c.y < 0 || c.x >= this.width || c.y >= this.height) {
-        return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÑÐµÑÐºÐ¸' };
+        return { ok: false, reason: 'Выход за границы сетки' };
       }
       if (this.hasRoad(c.x, c.y)) {
-        return { ok: false, reason: 'ÐÐ° ÐºÐ»ÐµÑÐºÐµ Ð´Ð¾ÑÐ¾Ð³Ð° â ÑÐ½Ð°ÑÐ°Ð»Ð° ÑÐ±ÐµÑÐ¸ ÐµÑ' };
+        return { ok: false, reason: 'На клетке дорога — сначала убери её' };
       }
     }
 
-    // Ð¢ÑÐµÐ±ÑÐµÐ¼ Ð·Ð°Ð·Ð¾Ñ Ð¼Ð¸Ð½Ð¸Ð¼ÑÐ¼ Ð² 1 Ð¿Ð¸ÐºÑÐµÐ»Ñ Ð¼ÐµÐ¶Ð´Ñ Ð¾Ð±ÑÐµÐºÑÐ°Ð¼Ð¸, ÑÑÐ¾Ð±Ñ Ð·Ð´Ð°Ð½Ð¸Ñ Ð½Ðµ ÑÑÐ¾ÑÐ»Ð¸ Ð²Ð¿Ð»Ð¾ÑÐ½ÑÑ Ð´ÑÑÐ³ Ðº Ð´ÑÑÐ³Ñ
+    // Требуем зазор минимум в 1 пиксель между объектами, чтобы здания не стояли вплотную друг к другу
     const gapPx = 1;
     const inflateRect = (r, pad) => ({
       x: r.x - pad,
@@ -477,25 +477,38 @@ export class GameMap {
       h: r.h + pad * 2
     });
 
+    const padCheck = gapPx + 2;
+    const qMinX = pxX - padCheck;
+    const qMinY = pxY - padCheck;
+    const qMaxX = pxX + pxW + padCheck;
+    const qMaxY = pxY + pxH + padCheck;
+
     for (const b of this.buildings) {
       const bDef = normalizeDef(b.defId);
-      const bRects = b.rects || this.getShapeRects(b, b.pxX, b.pxY);
+      const bPxX = b.pxX ?? (b.x || 0) * this.tileSize;
+      const bPxY = b.pxY ?? (b.y || 0) * this.tileSize;
+      const bPxW = b.pxW ?? ((bDef?.width || 1) * this.tileSize);
+      const bPxH = b.pxH ?? ((bDef?.height || 1) * this.tileSize);
+
+      if (bPxX + bPxW < qMinX || bPxX > qMaxX || bPxY + bPxH < qMinY || bPxY > qMaxY) {
+        continue;
+      }
+
+      const bRects = b.rects || this.getShapeRects(b, bPxX, bPxY);
 
       if (def.isTree && circle) {
         if (bDef?.isTree) {
-          const bPxW = b.pxW ?? (bDef.width || 1) * this.tileSize;
-          const bPxH = b.pxH ?? (bDef.height || 1) * this.tileSize;
-          const bCircle = b.circle || getTreeCircle(b.pxX, b.pxY, bPxW, bPxH);
+          const bCircle = b.circle || getTreeCircle(bPxX, bPxY, bPxW, bPxH);
           const dx = circle.cx - bCircle.cx;
           const dy = circle.cy - bCircle.cy;
           const minDist = circle.r + bCircle.r + gapPx;
           if (dx * dx + dy * dy < minDist * minDist) {
-            return { ok: false, reason: 'ÐÑÐ¶ÐµÐ½ Ð¾ÑÑÑÑÐ¿ Ð¼Ð¸Ð½Ð¸Ð¼ÑÐ¼ 1 px Ð¾Ñ Ð´ÑÑÐ³Ð¾Ð³Ð¾ Ð´ÐµÑÐµÐ²Ð°' };
+            return { ok: false, reason: 'Нужен отступ минимум 1 px от другого дерева' };
           }
         } else {
           for (const r2 of bRects) {
             if (circleIntersectsRect(circle.cx, circle.cy, circle.r + gapPx, r2, 0)) {
-              return { ok: false, reason: 'ÐÑÐ¶ÐµÐ½ Ð¾ÑÑÑÑÐ¿ Ð¼Ð¸Ð½Ð¸Ð¼ÑÐ¼ 1 px Ð¾Ñ Ð¾Ð±ÑÐµÐºÑÐ°' };
+              return { ok: false, reason: 'Нужен отступ минимум 1 px от объекта' };
             }
           }
         }
@@ -503,13 +516,11 @@ export class GameMap {
       }
 
       if (bDef?.isTree) {
-        const bPxW = b.pxW ?? (bDef.width || 1) * this.tileSize;
-        const bPxH = b.pxH ?? (bDef.height || 1) * this.tileSize;
-        const bCircle = b.circle || getTreeCircle(b.pxX, b.pxY, bPxW, bPxH);
+        const bCircle = b.circle || getTreeCircle(bPxX, bPxY, bPxW, bPxH);
         for (const r1 of rects) {
           const e1 = inflateRect(r1, gapPx);
           if (circleIntersectsRect(bCircle.cx, bCircle.cy, bCircle.r, e1, 0)) {
-            return { ok: false, reason: 'ÐÑÐ¶ÐµÐ½ Ð¾ÑÑÑÑÐ¿ Ð¼Ð¸Ð½Ð¸Ð¼ÑÐ¼ 1 px Ð¾Ñ Ð´ÐµÑÐµÐ²Ð°' };
+            return { ok: false, reason: 'Нужен отступ минимум 1 px от дерева' };
           }
         }
         continue;
@@ -519,7 +530,7 @@ export class GameMap {
         const e1 = inflateRect(r1, gapPx);
         for (const r2 of bRects) {
           if (rectsIntersect(e1, r2, 0)) {
-            return { ok: false, reason: 'ÐÑÐ¶ÐµÐ½ Ð¾ÑÑÑÑÐ¿ Ð¼Ð¸Ð½Ð¸Ð¼ÑÐ¼ 1 px Ð¼ÐµÐ¶Ð´Ñ Ð·Ð´Ð°Ð½Ð¸ÑÐ¼Ð¸' };
+            return { ok: false, reason: 'Нужен отступ минимум 1 px между зданиями' };
           }
         }
       }
@@ -531,7 +542,7 @@ export class GameMap {
           const plot = this.getPlotAt(c.x, c.y);
           return {
             ok: false,
-            reason: `Ð£ÑÐ°ÑÑÐ¾Ðº 32Ã32 Ð·Ð°ÐºÑÑÑ (Ð²ÑÐºÑÐ¿: $${this.getNextPlotPrice().toLocaleString('ru-RU')})`,
+            reason: `Участок 32×32 закрыт (выкуп: $${this.getNextPlotPrice().toLocaleString('ru-RU')})`,
             lockedPlot: plot
           };
         }
@@ -544,7 +555,7 @@ export class GameMap {
         return this.deposits[idx] === def.extractor.depositType;
       });
       if (!hasDeposit) {
-        return { ok: false, reason: `ÐÑÐ¶Ð½Ð¾ Ð¼ÐµÑÑÐ¾ÑÐ¾Ð¶Ð´ÐµÐ½Ð¸Ðµ (${def.extractor.depositType})` };
+        return { ok: false, reason: `Нужно месторождение (${def.extractor.depositType})` };
       }
     }
 
@@ -1049,7 +1060,7 @@ export class GameMap {
       if (y1 + h > maxY) maxY = y1 + h;
     }
 
-    // Ð¡Ð¿Ð»Ð¾ÑÐ½Ð°Ñ Ð·Ð°Ð»Ð¸Ð²ÐºÐ° ÐºÐ°Ð¶Ð´Ð¾Ð³Ð¾ Ð¿ÑÑÐ¼Ð¾ÑÐ³Ð¾Ð»ÑÐ½Ð¸ÐºÐ° Ð±ÐµÐ· Ð¿Ð¾Ð»Ð¾Ñ Ð²Ð½ÑÑÑÐ¸
+    // Сплошная заливка каждого прямоугольника без полос внутри
     ctx.fillStyle = fillColor;
     for (const r of pxRects) {
       ctx.fillRect(r.x, r.y, r.w, r.h);
@@ -1057,7 +1068,7 @@ export class GameMap {
 
     if (!strokeColor) return;
 
-    // Ð¡ÑÑÐ¾Ð¸Ð¼ Ð¼Ð°ÑÐºÑ Ð·Ð°Ð½ÑÑÑÑ 1x1 Ð¿Ð¸ÐºÑÐµÐ»ÐµÐ¹ Ð¸ ÑÐ¾Ð±Ð¸ÑÐ°ÐµÐ¼ ÑÐ¾Ð»ÑÐºÐ¾ Ð²Ð½ÐµÑÐ½Ð¸Ð¹ ÐºÐ¾Ð½ÑÑÑ (Ð²ÐºÐ»ÑÑÐ°Ñ Ð²Ð½ÑÑÑÐµÐ½Ð½Ð¸Ðµ ÑÐ³Ð»Ñ Â«ÐÂ»)
+    // Строим маску занятых 1x1 пикселей и собираем только внешний контур (включая внутренние углы «Г»)
     const gw = Math.max(1, maxX - minX);
     const gh = Math.max(1, maxY - minY);
     const mask = new Uint8Array(gw * gh);
@@ -1123,27 +1134,34 @@ export class GameMap {
     ctx.fillStyle = '#18202c';
     ctx.fillRect(minX * ts, minY * ts, (maxX - minX) * ts, (maxY - minY) * ts);
 
+    const depositColorMap = new Map();
+    for (const r of GameRegistry.getAllResources()) {
+      if (r.depositType) depositColorMap.set(r.depositType, r.color || '#8b6f5c');
+    }
+
+    ctx.globalAlpha = 0.45;
     for (let y = minY; y < maxY; y++) {
+      const rowOffset = y * this.width;
       for (let x = minX; x < maxX; x++) {
-        const dep = this.deposits[y * this.width + x];
+        const dep = this.deposits[rowOffset + x];
         if (!dep) continue;
-        const res = GameRegistry.getAllResources().find(r => r.depositType === dep);
-        ctx.fillStyle = res?.color || '#8b6f5c';
-        ctx.globalAlpha = 0.45;
+        ctx.fillStyle = depositColorMap.get(dep) || '#8b6f5c';
         ctx.fillRect(x * ts + 1, y * ts + 1, ts - 2, ts - 2);
       }
     }
     ctx.globalAlpha = 1;
 
+    ctx.fillStyle = '#475569';
     for (let y = minY; y < maxY; y++) {
+      const rowOffset = y * this.width;
       for (let x = minX; x < maxX; x++) {
-        if (this.roads[y * this.width + x] !== 1) continue;
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(x * ts, y * ts, ts, ts);
+        if (this.roads[rowOffset + x] === 1) {
+          ctx.fillRect(x * ts, y * ts, ts, ts);
+        }
       }
     }
 
-    if (this.camera.zoom >= 1.1) {
+    if (this.camera.zoom >= 1.25) {
       ctx.strokeStyle = 'rgba(255,255,255,0.06)';
       ctx.lineWidth = 0.5;
       for (let x = minX; x <= maxX; x++) {
@@ -1261,7 +1279,7 @@ export class GameMap {
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 6px sans-serif';
       ctx.fillText(
-        `${this.dragArea.widthCells}Ã${this.dragArea.heightCells}`,
+        `${this.dragArea.widthCells}×${this.dragArea.heightCells}`,
         this.dragArea.pxX + 2,
         this.dragArea.pxY + 7
       );
