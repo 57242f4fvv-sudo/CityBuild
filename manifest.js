@@ -97,10 +97,21 @@ function bootstrap() {
     let statusMessage = '';
 
     let map = null;
-    let engine = null;
+    let engine = new GameEngine();
+    engine.setSpeed(1);
+
     let utilities = null;
     let economy = null;
-    let dayListenerAttached = false;
+    let lastActionTimestamp = 0;
+
+    function isDuplicateAction() {
+      const now = performance.now();
+      if (now - lastActionTimestamp < 120) {
+        return true;
+      }
+      lastActionTimestamp = now;
+      return false;
+    }
 
     function resizeCanvas() {
       if (!canvas) return;
@@ -129,9 +140,7 @@ function bootstrap() {
       });
       populateInitialTrees(map, 'tree', seed + 77);
 
-      engine = new GameEngine();
       engine.setSpeed(1);
-
       utilities = new UtilitySystem(map.width, map.height);
       economy = new EconomySystem(250000);
 
@@ -139,12 +148,15 @@ function bootstrap() {
       statusMessage = `Создан мир ${width}×${height} · Участки по ${PLOT_SIZE}×${PLOT_SIZE}`;
 
       map.onSelectLockedPlot = (plot, price) => {
+        if (isDuplicateAction()) return;
         selectedLockedPlot = plot;
         statusMessage = `Участок закрыт (${plot.w}×${plot.h}). Выкуп: $${price.toLocaleString('ru-RU')}`;
         renderHUD();
       };
 
       map.onPlaceBuilding = (def, tileX, tileY) => {
+        if (isDuplicateAction()) return;
+
         if (economy.money < def.cost) {
           statusMessage = `Не хватает денег на «${def.name}» (нужно $${def.cost})`;
           renderHUD();
@@ -167,6 +179,7 @@ function bootstrap() {
       };
 
       map.onRemoveBuilding = clickedBuilding => {
+        if (isDuplicateAction()) return;
         const def = GameRegistry.getBuilding(clickedBuilding.defId);
         const removed = map.removeBuilding(clickedBuilding.uid);
         if (removed) {
@@ -180,18 +193,16 @@ function bootstrap() {
       map.attachCanvasControls(canvas, () => toolMode);
       centerCameraOnStart(map);
 
-      if (!dayListenerAttached) {
-        dayListenerAttached = true;
-      }
-      engine.on('onDay', () => {
-        utilities.evaluateDay(map);
-        economy.evaluateDay(map, utilities, map);
-        renderHUD();
-      });
-
       window.CityBuild = { registry: GameRegistry, engine, utilities, economy, map };
       renderHUD();
     }
+
+    engine.on('onDay', () => {
+      if (!map || !utilities || !economy) return;
+      utilities.evaluateDay(map);
+      economy.evaluateDay(map, utilities, map);
+      renderHUD();
+    });
 
     window.addEventListener('resize', resizeCanvas);
     resizeCanvas();
@@ -367,7 +378,7 @@ function bootstrap() {
       const dt = (now - lastTime) / 1000;
       lastTime = now;
 
-      if (engine) engine.update(dt);
+      engine.update(dt);
       if (map && utilities) map.render(ctx, canvas, utilities);
 
       requestAnimationFrame(frame);
