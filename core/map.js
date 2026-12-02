@@ -69,6 +69,7 @@ export class GameMap {
       maxZoom: 6
     };
 
+    // ÐÑÐ¸Ð·ÑÐ°Ðº Ð´Ð»Ñ Ð¾Ð´Ð¸Ð½Ð¾ÑÐ½ÑÑ Ð·Ð´Ð°Ð½Ð¸Ð¹ (Ð¿ÐµÑÐµÑÐ°ÑÐ¸Ð» -> Ð¾ÑÐ¿ÑÑÑÐ¸Ð» -> Ð¿Ð¾ÑÑÑÐ¾Ð¸Ð»Ð¾ÑÑ)
     this.ghost = {
       active: false,
       worldX: 0,
@@ -76,9 +77,26 @@ export class GameMap {
       defId: null
     };
 
+    // Ð¡Ð¾ÑÑÐ¾ÑÐ½Ð¸Ðµ ÑÐ°ÑÑÑÐ³Ð¸Ð²Ð°ÐµÐ¼Ð¾Ð¹ Ð¾Ð±Ð»Ð°ÑÑÐ¸ (Ð¿Ð°ÑÐºÐ¸, Ð¿Ð°ÑÐºÐ¾Ð²ÐºÐ¸, Ð·Ð¾Ð½Ñ Ð´Ð¾Ð±ÑÑÐ¸ ÑÑÐ´Ñ)
+    this.dragArea = {
+      active: false,
+      defId: null,
+      mode: 'drag_area',
+      startWorldX: 0,
+      startWorldY: 0,
+      currWorldX: 0,
+      currWorldY: 0,
+      pxX: 0,
+      pxY: 0,
+      pxW: 0,
+      pxH: 0,
+      widthCells: 1,
+      heightCells: 1
+    };
+
     this.pointers = new Map();
     this.gesture = {
-      mode: 'none',
+      mode: 'none', // 'none' | 'drag_building' | 'drag_area' | 'pan_zoom'
       lastCenterX: 0,
       lastCenterY: 0,
       lastDist: 0,
@@ -90,6 +108,7 @@ export class GameMap {
 
     this.onSelectBuilding = options.onSelectBuilding || null;
     this.onPlaceBuilding = options.onPlaceBuilding || null;
+    this.onDragAreaPlace = options.onDragAreaPlace || null;
     this.onRemoveBuilding = options.onRemoveBuilding || null;
     this.onSelectLockedPlot = options.onSelectLockedPlot || null;
     this.onStateChange = options.onStateChange || null;
@@ -190,9 +209,9 @@ export class GameMap {
     return this.getBuildingAt(tx, ty);
   }
 
-  getFootprintCells(def, pxX, pxY) {
-    const pxW = def.width * this.tileSize;
-    const pxH = def.height * this.tileSize;
+  getFootprintCells(def, pxX, pxY, overridePxW = null, overridePxH = null) {
+    const pxW = overridePxW ?? def.width * this.tileSize;
+    const pxH = overridePxH ?? def.height * this.tileSize;
     const minTX = Math.floor(pxX / this.tileSize);
     const maxTX = Math.floor((pxX + pxW - 0.0001) / this.tileSize);
     const minTY = Math.floor(pxY / this.tileSize);
@@ -207,16 +226,15 @@ export class GameMap {
     return { cells, pxW, pxH, minTX, minTY };
   }
 
-  canPlaceAtWorldPx(rawDef, pxX, pxY, { ignoreLock = false } = {}) {
+  canPlaceAtWorldPx(rawDef, pxX, pxY, { ignoreLock = false, overridePxW = null, overridePxH = null } = {}) {
     const def = normalizeDef(rawDef);
     if (!def) return { ok: false, reason: 'ÐÐµ Ð²ÑÐ±ÑÐ°Ð½Ð¾ Ð·Ð´Ð°Ð½Ð¸Ðµ' };
 
-    const { cells, pxW, pxH } = this.getFootprintCells(def, pxX, pxY);
+    const { cells, pxW, pxH } = this.getFootprintCells(def, pxX, pxY, overridePxW, overridePxH);
     if (pxX < 0 || pxY < 0 || pxX + pxW > this.worldWidthPx || pxY + pxH > this.worldHeightPx) {
       return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÐºÐ°ÑÑÑ' };
     }
 
-    // 1. Ð¡Ð½Ð°ÑÐ°Ð»Ð° Ð¿ÑÐ¾Ð²ÐµÑÑÐµÐ¼ Ð´Ð¾ÑÐ¾Ð³Ð¸, Ð·Ð°Ð½ÑÑÑÐµ ÐºÐ»ÐµÑÐºÐ¸ Ð¸ Ð¿ÐµÑÐµÑÐµÑÐµÐ½Ð¸Ñ Ñ Ð¿Ð¾ÑÑÑÐ¾Ð¹ÐºÐ°Ð¼Ð¸
     for (const c of cells) {
       if (c.x < 0 || c.y < 0 || c.x >= this.width || c.y >= this.height) {
         return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÑÐµÑÐºÐ¸' };
@@ -241,7 +259,6 @@ export class GameMap {
       }
     }
 
-    // 2. Ð¢Ð¾Ð»ÑÐºÐ¾ ÐµÑÐ»Ð¸ Ð¼ÐµÑÑÐ¾ ÑÐ²Ð¾Ð±Ð¾Ð´Ð½Ð¾, Ð¿ÑÐ¾Ð²ÐµÑÑÐµÐ¼, Ð½Ðµ Ð·Ð°ÑÐ¾Ð´Ð¸Ñ Ð»Ð¸ Ð¿ÑÑÐ½Ð¾ Ð·Ð°ÑÑÑÐ¾Ð¹ÐºÐ¸ Ð½Ð° Ð·Ð°ÐºÑÑÑÑÐ¹ ÑÑÐ°ÑÑÐ¾Ðº
     if (!ignoreLock) {
       for (const c of cells) {
         if (!this.isCellUnlocked(c.x, c.y)) {
@@ -275,6 +292,8 @@ export class GameMap {
     const { def, cells, pxW, pxH } = check;
     const anchorTileX = Math.floor(pxX / this.tileSize);
     const anchorTileY = Math.floor(pxY / this.tileSize);
+    const widthCells = Math.max(1, Math.round(pxW / this.tileSize));
+    const heightCells = Math.max(1, Math.round(pxH / this.tileSize));
 
     const inst = {
       uid: this.nextUid++,
@@ -285,8 +304,8 @@ export class GameMap {
       pxH,
       x: anchorTileX,
       y: anchorTileY,
-      width: def.width,
-      height: def.height,
+      width: widthCells,
+      height: heightCells,
       cells
     };
 
@@ -296,6 +315,14 @@ export class GameMap {
 
     this.buildings.push(inst);
     return { ok: true, building: inst };
+  }
+
+  placeAreaBuilding(rawDef, rect, options = {}) {
+    return this.placeBuildingAtWorldPx(rawDef, rect.pxX, rect.pxY, {
+      ...options,
+      overridePxW: rect.pxW,
+      overridePxH: rect.pxH
+    });
   }
 
   placeBuilding(rawDef, tileX, tileY, options = {}) {
@@ -331,6 +358,44 @@ export class GameMap {
     return { worldX, worldY, tileX, tileY };
   }
 
+  _computeDragAreaRect(def) {
+    const ts = this.tileSize;
+    const snapToGrid = def?.snapToGrid !== false;
+
+    const x1 = Math.min(this.dragArea.startWorldX, this.dragArea.currWorldX);
+    const y1 = Math.min(this.dragArea.startWorldY, this.dragArea.currWorldY);
+    const x2 = Math.max(this.dragArea.startWorldX, this.dragArea.currWorldX);
+    const y2 = Math.max(this.dragArea.startWorldY, this.dragArea.currWorldY);
+
+    if (snapToGrid) {
+      const minTX = Math.floor(x1 / ts);
+      const minTY = Math.floor(y1 / ts);
+      const maxTX = Math.max(minTX, Math.floor(x2 / ts));
+      const maxTY = Math.max(minTY, Math.floor(y2 / ts));
+
+      const maxW = Number(def?.maxWidth) || 32;
+      const maxH = Number(def?.maxHeight) || 32;
+      const wCells = Math.min(maxW, Math.max(1, maxTX - minTX + 1));
+      const hCells = Math.min(maxH, Math.max(1, maxTY - minTY + 1));
+
+      this.dragArea.pxX = minTX * ts;
+      this.dragArea.pxY = minTY * ts;
+      this.dragArea.pxW = wCells * ts;
+      this.dragArea.pxH = hCells * ts;
+      this.dragArea.widthCells = wCells;
+      this.dragArea.heightCells = hCells;
+    } else {
+      const pxW = Math.max(ts, x2 - x1);
+      const pxH = Math.max(ts, y2 - y1);
+      this.dragArea.pxX = x1;
+      this.dragArea.pxY = y1;
+      this.dragArea.pxW = pxW;
+      this.dragArea.pxH = pxH;
+      this.dragArea.widthCells = Math.max(1, Math.round(pxW / ts));
+      this.dragArea.heightCells = Math.max(1, Math.round(pxH / ts));
+    }
+  }
+
   attachCanvasControls(canvas, getToolMode) {
     if (!canvas) return;
     canvas.style.touchAction = 'none';
@@ -346,7 +411,7 @@ export class GameMap {
     }
 
     const activeTapPointers = new Set();
-    let tapHandledForCurrentGesture = false;
+    let gestureCancelled = false;
 
     const getTwoPointersInfo = () => {
       const pts = Array.from(this.pointers.values());
@@ -361,6 +426,13 @@ export class GameMap {
       };
     };
 
+    const isDragAreaTool = (tool, def) => {
+      if (!tool) return false;
+      if (tool.type === 'drag_area' || tool.type === 'paint_rect' || tool.type === 'zone') return true;
+      if (tool.type === 'build' && def && (def.resizable || def.dragArea || def.isArea)) return true;
+      return false;
+    };
+
     const updateGhostPreview = (clientX, clientY) => {
       const tool = typeof getToolMode === 'function' ? getToolMode() : { type: 'build', defId: null };
       if (tool.type !== 'build' || !tool.defId) {
@@ -368,7 +440,7 @@ export class GameMap {
         return;
       }
       const def = normalizeDef(tool.defId);
-      if (!def) {
+      if (!def || isDragAreaTool(tool, def)) {
         this.ghost.active = false;
         return;
       }
@@ -394,14 +466,45 @@ export class GameMap {
         this.gesture.lastDist = info.dist;
         this.gesture.wasTwoFingerGesture = true;
         this.ghost.active = false;
-        tapHandledForCurrentGesture = true;
-      } else {
-        this.gesture.mode = 'none';
-        this.gesture.movedDistance = 0;
-        this.gesture.wasTwoFingerGesture = false;
-        tapHandledForCurrentGesture = false;
-        updateGhostPreview(e.clientX, e.clientY);
+        this.dragArea.active = false;
+        gestureCancelled = true;
+        return;
       }
+
+      this.gesture.movedDistance = 0;
+      this.gesture.wasTwoFingerGesture = false;
+      gestureCancelled = false;
+
+      const tool = typeof getToolMode === 'function' ? getToolMode() : { type: 'build', defId: null };
+      const def = tool?.defId ? normalizeDef(tool.defId) : null;
+      const { worldX, worldY } = this.screenToWorld(e.clientX, e.clientY, canvas);
+
+      // ÐÐµÑÐ°Ð½Ð¸ÐºÐ° 2: Ð Ð°ÑÑÑÐ³Ð¸Ð²Ð°ÐµÐ¼Ð°Ñ Ð¾Ð±Ð»Ð°ÑÑÑ Ð¾Ñ ÑÐ¾ÑÐºÐ¸ ÐºÐ°ÑÐ°Ð½Ð¸Ñ Ð´Ð¾ Ð¿Ð°Ð»ÑÑÐ°
+      if (isDragAreaTool(tool, def)) {
+        this.gesture.mode = 'drag_area';
+        this.ghost.active = false;
+        this.dragArea.active = true;
+        this.dragArea.defId = def ? def.id : (tool.defId || null);
+        this.dragArea.mode = tool.type;
+        this.dragArea.startWorldX = worldX;
+        this.dragArea.startWorldY = worldY;
+        this.dragArea.currWorldX = worldX;
+        this.dragArea.currWorldY = worldY;
+        this._computeDragAreaRect(def);
+        return;
+      }
+
+      // ÐÐµÑÐ°Ð½Ð¸ÐºÐ° 1: ÐÐ±ÑÑÐ½Ð¾Ðµ Ð·Ð´Ð°Ð½Ð¸Ðµ â Ð¿Ð¾ÑÐ²Ð»ÑÐµÑÑÑ Ð¿Ð¾Ð´ Ð¿Ð°Ð»ÑÑÐµÐ¼, ÑÑÐ½ÐµÑÑÑ Ð¸ ÑÑÐ°Ð²Ð¸ÑÑÑ Ð¿ÑÐ¸ Ð¾ÑÐ¿ÑÑÐºÐ°Ð½Ð¸Ð¸
+      if (tool.type === 'build' && def) {
+        this.gesture.mode = 'drag_building';
+        this.dragArea.active = false;
+        updateGhostPreview(e.clientX, e.clientY);
+        return;
+      }
+
+      this.gesture.mode = 'none';
+      this.ghost.active = false;
+      this.dragArea.active = false;
     };
 
     const onMove = e => {
@@ -419,6 +522,8 @@ export class GameMap {
       if (this.pointers.size >= 2) {
         const info = getTwoPointersInfo();
         this.ghost.active = false;
+        this.dragArea.active = false;
+        this.gesture.mode = 'pan_zoom';
 
         const moveX = info.cx - this.gesture.lastCenterX;
         const moveY = info.cy - this.gesture.lastCenterY;
@@ -451,12 +556,26 @@ export class GameMap {
         this.gesture.lastCenterY = info.cy;
         this.gesture.lastDist = info.dist;
         this.gesture.wasTwoFingerGesture = true;
-        tapHandledForCurrentGesture = true;
-      } else if (this.pointers.size === 1 && !this.gesture.wasTwoFingerGesture) {
+        gestureCancelled = true;
+        return;
+      }
+
+      if (this.pointers.size === 1 && !this.gesture.wasTwoFingerGesture) {
         this.gesture.movedDistance += Math.hypot(dxSingle, dySingle);
-        updateGhostPreview(e.clientX, e.clientY);
-        if (this.gesture.movedDistance > 12) {
-          tapHandledForCurrentGesture = true;
+
+        if (this.gesture.mode === 'drag_area' && this.dragArea.active) {
+          const tool = typeof getToolMode === 'function' ? getToolMode() : { type: 'build', defId: null };
+          const def = tool?.defId ? normalizeDef(tool.defId) : null;
+          const { worldX, worldY } = this.screenToWorld(e.clientX, e.clientY, canvas);
+          this.dragArea.currWorldX = worldX;
+          this.dragArea.currWorldY = worldY;
+          this._computeDragAreaRect(def);
+          return;
+        }
+
+        if (this.gesture.mode === 'drag_building') {
+          updateGhostPreview(e.clientX, e.clientY);
+          return;
         }
       }
     };
@@ -468,11 +587,8 @@ export class GameMap {
 
       const wasTwoFinger = this.gesture.wasTwoFingerGesture;
       const moved = this.gesture.movedDistance;
-      const canTriggerTap =
-        activeTapPointers.has(e.pointerId) &&
-        !tapHandledForCurrentGesture &&
-        !wasTwoFinger &&
-        moved <= 12;
+      const currentMode = this.gesture.mode;
+      const isPrimaryPointer = activeTapPointers.has(e.pointerId);
 
       this.pointers.delete(e.pointerId);
       activeTapPointers.delete(e.pointerId);
@@ -482,14 +598,16 @@ export class GameMap {
         this.gesture.lastCenterX = info.cx;
         this.gesture.lastCenterY = info.cy;
         this.gesture.lastDist = info.dist;
-        tapHandledForCurrentGesture = true;
+        gestureCancelled = true;
         return;
       }
 
       if (this.pointers.size === 1) {
         this.gesture.mode = 'none';
         this.gesture.movedDistance = 999;
-        tapHandledForCurrentGesture = true;
+        this.ghost.active = false;
+        this.dragArea.active = false;
+        gestureCancelled = true;
         return;
       }
 
@@ -497,48 +615,88 @@ export class GameMap {
       this.gesture.movedDistance = 0;
       this.gesture.wasTwoFingerGesture = false;
 
-      if (!canTriggerTap) {
-        tapHandledForCurrentGesture = false;
+      if (!isPrimaryPointer || gestureCancelled || wasTwoFinger) {
+        this.ghost.active = false;
+        this.dragArea.active = false;
+        gestureCancelled = false;
         return;
       }
 
       const now = performance.now();
-      if (now - (canvas.__cityBuildLastTapTime || 0) < 160) {
+      if (now - (canvas.__cityBuildLastTapTime || 0) < 120) {
+        this.ghost.active = false;
+        this.dragArea.active = false;
         return;
       }
       canvas.__cityBuildLastTapTime = now;
       this._lastTapTime = now;
-      tapHandledForCurrentGesture = true;
 
       const { worldX, worldY, tileX, tileY } = this.screenToWorld(e.clientX, e.clientY, canvas);
       const clickedBuilding = this.getBuildingAtWorldPx(worldX, worldY);
       const plot = this.getPlotAt(tileX, tileY);
       const tool = typeof getToolMode === 'function' ? getToolMode() : { type: 'build', defId: null };
 
-      if (tool.type === 'remove') {
-        if (clickedBuilding && this.onRemoveBuilding) {
-          this.onRemoveBuilding(clickedBuilding, tileX, tileY);
+      // ÐÐ°Ð²ÐµÑÑÐµÐ½Ð¸Ðµ ÐÐµÑÐ°Ð½Ð¸ÐºÐ¸ 2: Ð Ð°ÑÑÑÐ³Ð¸Ð²Ð°ÐµÐ¼Ð°Ñ Ð¾Ð±Ð»Ð°ÑÑÑ
+      if (currentMode === 'drag_area' && this.dragArea.active) {
+        const def = this.dragArea.defId ? normalizeDef(this.dragArea.defId) : null;
+        const rect = {
+          pxX: this.dragArea.pxX,
+          pxY: this.dragArea.pxY,
+          pxW: this.dragArea.pxW,
+          pxH: this.dragArea.pxH,
+          widthCells: this.dragArea.widthCells,
+          heightCells: this.dragArea.heightCells,
+          tileX: Math.floor(this.dragArea.pxX / this.tileSize),
+          tileY: Math.floor(this.dragArea.pxY / this.tileSize)
+        };
+        this.dragArea.active = false;
+
+        if (this.onDragAreaPlace) {
+          this.onDragAreaPlace(def, rect, tool);
+        } else if (def && this.onPlaceBuilding) {
+          // Ð¤Ð¾Ð»Ð»Ð±ÑÐº: ÐµÑÐ»Ð¸ manifest.js ÐµÑÑ Ð½Ðµ Ð·Ð½Ð°ÐµÑ Ð¿ÑÐ¾ onDragAreaPlace,
+          // ÑÑÐ°Ð²Ð¸Ð¼ ÑÐ°ÑÑÑÐ½ÑÑÑÐ¹ Ð¾Ð±ÑÐµÐºÑ Ð½Ð°Ð¿ÑÑÐ¼ÑÑ Ð¸Ð»Ð¸ Ð¿ÐµÑÐµÐ´Ð°ÑÐ¼ ÐºÐ¾Ð¾ÑÐ´Ð¸Ð½Ð°ÑÑ
+          const res = this.placeAreaBuilding(def, rect);
+          if (!res.ok && res.lockedPlot && this.onSelectLockedPlot) {
+            this.onSelectLockedPlot(res.lockedPlot, this.getNextPlotPrice());
+          } else if (res.ok && this.onStateChange) {
+            this.onStateChange();
+          }
         }
         return;
       }
 
-      if (tool.type === 'build' && tool.defId) {
+      // ÐÐ°Ð²ÐµÑÑÐµÐ½Ð¸Ðµ ÐÐµÑÐ°Ð½Ð¸ÐºÐ¸ 1: ÐÐµÑÐµÑÐ°ÑÐ¸Ð» Ð·Ð´Ð°Ð½Ð¸Ðµ Ð¿Ð°Ð»ÑÑÐµÐ¼ -> Ð¾ÑÐ¿ÑÑÑÐ¸Ð» -> ÑÑÐ°Ð²Ð¸ÑÑÑ!
+      if (currentMode === 'drag_building' && tool.type === 'build' && tool.defId) {
         const def = normalizeDef(tool.defId);
+        const placeX = this.ghost.active
+          ? this.ghost.worldX
+          : worldX - (def.width * this.tileSize) * 0.5;
+        const placeY = this.ghost.active
+          ? this.ghost.worldY
+          : worldY - (def.height * this.tileSize) * 0.5;
+        this.ghost.active = false;
+
         if (def && this.onPlaceBuilding) {
-          const placeX = worldX - (def.width * this.tileSize) * 0.5;
-          const placeY = worldY - (def.height * this.tileSize) * 0.5;
           const check = this.canPlaceAtWorldPx(def, placeX, placeY);
-
-          // ÐÑÐ»Ð¸ Ð¼ÐµÑÑÐ¾ Ð·Ð°Ð½ÑÑÐ¾ Ð·Ð´Ð°Ð½Ð¸ÐµÐ¼ Ð¸Ð»Ð¸ Ð´Ð¾ÑÐ¾Ð³Ð¾Ð¹ â Ð½Ðµ Ð¿ÑÐµÐ´Ð»Ð°Ð³Ð°ÐµÐ¼ Ð¿Ð¾ÐºÑÐ¿Ð°ÑÑ ÑÑÐ°ÑÑÐ¾Ðº,
-          // Ð° Ð¿ÐµÑÐµÐ´Ð°ÑÐ¼ Ð² onPlaceBuilding, ÑÑÐ¾Ð±Ñ ÑÑÐ°Ð±Ð¾ÑÐ°Ð»Ð° Ð¿ÑÐ¾Ð²ÐµÑÐºÐ° Ð·Ð°Ð½ÑÑÐ¾ÑÑÐ¸
           if (!check.ok && check.lockedPlot) {
-            if (this.onSelectLockedPlot) {
+            // ÐÑÐ»Ð¸ ÑÐ°Ð¿Ð½ÑÐ»Ð¸ Ð½Ð° Ð·Ð°ÐºÑÑÑÑÐ¹ ÑÑÐ°ÑÑÐ¾Ðº (Ð±ÐµÐ· Ð´Ð¾Ð»Ð³Ð¾Ð³Ð¾ ÑÐ°ÑÐºÐ°Ð½Ð¸Ñ) â Ð¿ÑÐµÐ´Ð»Ð°Ð³Ð°ÐµÐ¼ Ð²ÑÐºÑÐ¿
+            if (moved <= 14 && this.onSelectLockedPlot) {
               this.onSelectLockedPlot(check.lockedPlot, this.getNextPlotPrice());
-              return;
             }
+            return;
           }
-
           this.onPlaceBuilding(def, placeX, placeY, tileX, tileY, clickedBuilding);
+        }
+        return;
+      }
+
+      // ÐÐ±ÑÑÐ½ÑÐ¹ ÐºÐ¾ÑÐ¾ÑÐºÐ¸Ð¹ ÑÐ°Ð¿ Ð´Ð»Ñ ÑÐ´Ð°Ð»ÐµÐ½Ð¸Ñ Ð¸Ð»Ð¸ Ð²ÑÐ±Ð¾ÑÐ° ÑÑÐ°ÑÑÐºÐ°/Ð·Ð´Ð°Ð½Ð¸Ñ
+      if (moved > 12) return;
+
+      if (tool.type === 'remove') {
+        if (clickedBuilding && this.onRemoveBuilding) {
+          this.onRemoveBuilding(clickedBuilding, tileX, tileY);
         }
         return;
       }
@@ -689,6 +847,7 @@ export class GameMap {
       ctx.strokeRect(pxX, pxY, pxW, pxH);
     }
 
+    // ÐÑÐµÐ´Ð¿ÑÐ¾ÑÐ¼Ð¾ÑÑ Ð¾Ð´Ð¸Ð½Ð¾ÑÐ½Ð¾Ð³Ð¾ Ð·Ð´Ð°Ð½Ð¸Ñ (ÐÐµÑÐ°Ð½Ð¸ÐºÐ° 1)
     if (this.ghost.active && this.ghost.defId) {
       const gDef = normalizeDef(this.ghost.defId);
       if (gDef) {
@@ -696,7 +855,7 @@ export class GameMap {
         const gH = gDef.height * ts;
         const check = this.canPlaceAtWorldPx(gDef, this.ghost.worldX, this.ghost.worldY);
         ctx.save();
-        ctx.globalAlpha = 0.55;
+        ctx.globalAlpha = 0.65;
         ctx.fillStyle = check.ok ? '#38bdf8' : '#ef4444';
         ctx.fillRect(this.ghost.worldX, this.ghost.worldY, gW, gH);
         ctx.strokeStyle = check.ok ? '#e0f2fe' : '#fecaca';
@@ -704,6 +863,35 @@ export class GameMap {
         ctx.strokeRect(this.ghost.worldX, this.ghost.worldY, gW, gH);
         ctx.restore();
       }
+    }
+
+    // ÐÑÐµÐ´Ð¿ÑÐ¾ÑÐ¼Ð¾ÑÑ ÑÐ°ÑÑÑÐ³Ð¸Ð²Ð°ÐµÐ¼Ð¾Ð¹ Ð¾Ð±Ð»Ð°ÑÑÐ¸ (ÐÐµÑÐ°Ð½Ð¸ÐºÐ° 2)
+    if (this.dragArea.active) {
+      const dDef = this.dragArea.defId ? normalizeDef(this.dragArea.defId) : null;
+      const check = dDef
+        ? this.canPlaceAtWorldPx(dDef, this.dragArea.pxX, this.dragArea.pxY, {
+            overridePxW: this.dragArea.pxW,
+            overridePxH: this.dragArea.pxH
+          })
+        : { ok: true };
+
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+      ctx.fillStyle = check.ok ? '#34d399' : '#ef4444';
+      ctx.fillRect(this.dragArea.pxX, this.dragArea.pxY, this.dragArea.pxW, this.dragArea.pxH);
+      ctx.globalAlpha = 0.95;
+      ctx.strokeStyle = check.ok ? '#a7f3d0' : '#fecaca';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(this.dragArea.pxX, this.dragArea.pxY, this.dragArea.pxW, this.dragArea.pxH);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 6px sans-serif';
+      ctx.fillText(
+        `${this.dragArea.widthCells}Ã${this.dragArea.heightCells}`,
+        this.dragArea.pxX + 2,
+        this.dragArea.pxY + 7
+      );
+      ctx.restore();
     }
 
     const nextPrice = this.getNextPlotPrice();
@@ -776,18 +964,20 @@ export class GameMap {
       if (!def) continue;
       const pxX = b.pxX ?? (b.x || 0) * this.tileSize;
       const pxY = b.pxY ?? (b.y || 0) * this.tileSize;
-      const { cells, pxW, pxH } = this.getFootprintCells(def, pxX, pxY);
+      const overridePxW = b.pxW ?? null;
+      const overridePxH = b.pxH ?? null;
+      const { cells, pxW, pxH } = this.getFootprintCells(def, pxX, pxY, overridePxW, overridePxH);
       const inst = {
         uid: b.uid,
         defId: def.id,
         pxX,
         pxY,
-        pxW: b.pxW ?? pxW,
-        pxH: b.pxH ?? pxH,
+        pxW,
+        pxH,
         x: b.x ?? Math.floor(pxX / this.tileSize),
         y: b.y ?? Math.floor(pxY / this.tileSize),
-        width: def.width,
-        height: def.height,
+        width: b.width ?? Math.max(1, Math.round(pxW / this.tileSize)),
+        height: b.height ?? Math.max(1, Math.round(pxH / this.tileSize)),
         cells: b.cells || cells
       };
       for (const c of inst.cells) {
