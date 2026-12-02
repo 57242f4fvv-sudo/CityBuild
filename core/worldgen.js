@@ -1,71 +1,80 @@
-function hash2D(x, y, seed) {
-  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
-  n = (n ^ (n >>> 13)) >>> 0;
-  n = Math.imul(n, 1274126177) >>> 0;
-  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
-}
+import { GameRegistry } from './registry.js';
 
-function smoothNoise(x, y, seed) {
-  const xi = Math.floor(x);
-  const yi = Math.floor(y);
-  const xf = x - xi;
-  const yf = y - yi;
+export const WORLD_SIZES = [
+  { w: 32, h: 32, label: '32×32' },
+  { w: 64, h: 64, label: '64×64' },
+  { w: 94, h: 94, label: '94×94' },
+  { w: 128, h: 128, label: '128×128' },
+  { w: 192, h: 192, label: '192×192' },
+  { w: 256, h: 256, label: '256×256' },
+  { w: 512, h: 512, label: '512×512' },
+  { w: 1024, h: 1024, label: '1024×1024' }
+];
 
-  const u = xf * xf * (3 - 2 * xf);
-  const v = yf * yf * (3 - 2 * yf);
+export function generateDeposits(width, height, seed = 1337) {
+  const deposits = new Array(width * height).fill(null);
+  const resources = GameRegistry.getAllResources().filter(r => r.depositType);
+  if (resources.length === 0) return deposits;
 
-  const n00 = hash2D(xi, yi, seed);
-  const n10 = hash2D(xi + 1, yi, seed);
-  const n01 = hash2D(xi, yi + 1, seed);
-  const n11 = hash2D(xi + 1, yi + 1, seed);
+  let state = seed >>> 0;
+  const rand = () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
 
-  const nx0 = n00 * (1 - u) + n10 * u;
-  const nx1 = n01 * (1 - u) + n11 * u;
-  return nx0 * (1 - v) + nx1 * v;
-}
+  const clusterCount = Math.max(4, Math.floor((width * height) / 140));
 
-function fbm(x, y, seed, octaves = 4) {
-  let value = 0;
-  let amp = 0.5;
-  let freq = 1;
-  let maxAmp = 0;
+  for (let i = 0; i < clusterCount; i++) {
+    const res = resources[Math.floor(rand() * resources.length)];
+    const cx = Math.floor(rand() * width);
+    const cy = Math.floor(rand() * height);
+    const radius = 2 + Math.floor(rand() * 3);
 
-  for (let i = 0; i < octaves; i++) {
-    value += smoothNoise(x * freq, y * freq, seed + i * 101) * amp;
-    maxAmp += amp;
-    amp *= 0.5;
-    freq *= 2;
-  }
-  return value / maxAmp;
-}
-
-export const WorldGen = {
-  generate(preset = {}) {
-    const width = preset.width || 64;
-    const height = preset.height || 64;
-    const seed = preset.seed ?? Math.floor(Math.random() * 100000);
-    const scale = preset.scale || 0.06;
-    const waterLevel = preset.waterLevel ?? 0.36;
-
-    const tiles = new Uint8Array(width * height);
-
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const h = fbm(x * scale, y * scale, seed, 4);
-        let tileType = 2; // трава
-
-        if (h < waterLevel) {
-          tileType = 0; // вода
-        } else if (h < waterLevel + 0.06) {
-          tileType = 1; // берег
-        } else if (h > 0.72) {
-          tileType = 3; // возвышенность
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const distSq = dx * dx + dy * dy;
+        if (distSq <= radius * radius && rand() > 0.25) {
+          deposits[ny * width + nx] = res.depositType;
         }
-
-        tiles[y * width + x] = tileType;
       }
     }
-
-    return { width, height, seed, tiles };
   }
-};
+
+  return deposits;
+}
+
+export function populateInitialTrees(map, treeDefId = 'tree', seed = 9001) {
+  const treeDef = GameRegistry.getBuilding(treeDefId);
+  if (!treeDef || !map) return;
+
+  let state = seed >>> 0;
+  const rand = () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+
+  const totalCells = map.width * map.height;
+  const groveCount = Math.max(2, Math.min(180, Math.floor(totalCells / 260)));
+
+  for (let g = 0; g < groveCount; g++) {
+    const gx = Math.floor(rand() * map.width);
+    const gy = Math.floor(rand() * map.height);
+    const spread = 2 + Math.floor(rand() * 4);
+    const tries = 6 + Math.floor(rand() * 10);
+
+    for (let t = 0; t < tries; t++) {
+      const tx = gx + Math.floor((rand() * 2 - 1) * spread);
+      const ty = gy + Math.floor((rand() * 2 - 1) * spread);
+      if (rand() < 0.35) continue;
+
+      const idx = ty * map.width + tx;
+      if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) continue;
+      if (map.deposits[idx]) continue;
+
+      map.placeBuilding(treeDef, tx, ty, { ignoreLock: true });
+    }
+  }
+}
