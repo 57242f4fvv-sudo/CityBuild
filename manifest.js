@@ -2,6 +2,8 @@ import { GameRegistry, TILE_SIZE_PX } from './core/registry.js';
 import { GameEngine } from './core/engine.js';
 import { UtilitySystem } from './core/utilities.js';
 import { EconomySystem } from './core/economy.js';
+import { GameMap, PLOT_SIZE } from './core/map.js';
+import { WORLD_SIZES, populateInitialTrees } from './core/worldgen.js';
 
 const STARTER_CONTENT = {
   id: 'starter_pack',
@@ -11,6 +13,16 @@ const STARTER_CONTENT = {
     { id: 'iron_ingot', name: 'Железный слиток', unit: 'т', basePrice: 38, isRefined: true, color: '#b8c2cc' }
   ],
   buildings: [
+    {
+      id: 'tree',
+      name: 'Дерево',
+      category: 'nature',
+      size: '1x1',
+      cost: 25,
+      upkeep: 0,
+      isTree: true,
+      color: '#22c55e'
+    },
     {
       name: 'Частный дом',
       category: 'residential',
@@ -48,7 +60,7 @@ const STARTER_CONTENT = {
       size: '2x2',
       cost: 300,
       upkeep: 8,
-      color: '#22c55e',
+      color: '#16a34a',
       serviceType: 'parks',
       parkRadius: 5,
       needs: { water: 80, electricity: 10 }
@@ -70,46 +82,6 @@ const STARTER_CONTENT = {
   ]
 };
 
-function createBootWorld(width = 64, height = 64) {
-  const grid = new Array(width * height).fill(null);
-  const world = {
-    width,
-    height,
-    tileSize: TILE_SIZE_PX,
-    buildings: [],
-    nextUid: 1,
-    getBuildingAt(x, y) {
-      if (x < 0 || y < 0 || x >= this.width || y >= this.height) return null;
-      return grid[y * this.width + x] || null;
-    },
-    placeBuilding(def, tileX, tileY) {
-      if (tileX < 0 || tileY < 0 || tileX + def.width > this.width || tileY + def.height > this.height) {
-        return { ok: false, reason: 'Выход за границы карты' };
-      }
-      for (const c of def.cells) {
-        const gx = tileX + c.x;
-        const gy = tileY + c.y;
-        if (grid[gy * this.width + gx]) {
-          return { ok: false, reason: 'Клетки уже заняты' };
-        }
-      }
-      const inst = {
-        uid: this.nextUid++,
-        defId: def.id,
-        x: tileX,
-        y: tileY,
-        cells: def.cells.map(c => ({ x: c.x, y: c.y }))
-      };
-      for (const c of inst.cells) {
-        grid[(inst.y + c.y) * this.width + (inst.x + c.x)] = inst;
-      }
-      this.buildings.push(inst);
-      return { ok: true, building: inst };
-    }
-  };
-  return world;
-}
-
 function bootstrap() {
   const debugPanel = document.getElementById('debugPanel');
   const canvas = document.getElementById('gameCanvas');
@@ -118,16 +90,99 @@ function bootstrap() {
   try {
     GameRegistry.registerPlugin(STARTER_CONTENT);
 
-    const world = createBootWorld(64, 64);
-    const engine = new GameEngine();
-    engine.setSpeed(1);
-
-    const utilities = new UtilitySystem(world.width, world.height);
-    const economy = new EconomySystem(50000);
-
-    let selectedDefId = GameRegistry.getAllBuildings()[0]?.id || null;
+    let selectedSize = WORLD_SIZES[1]; // 64×64 по умолчанию
+    let showSizeMenu = true;
+    let toolMode = { type: 'build', defId: 'tree' };
+    let selectedLockedPlot = null;
     let statusMessage = '';
-    const camera = { x: 0, y: 0, zoom: 2 };
+
+    let map = null;
+    let engine = null;
+    let utilities = null;
+    let economy = null;
+
+    function centerCameraOnStart(targetMap) {
+      if (!canvas || !targetMap) return;
+      const startPlot = targetMap.plots.find(p => p.unlocked) || targetMap.plots[0];
+      if (!startPlot) return;
+      const scale = targetMap.tileSize * targetMap.camera.zoom;
+      const centerWorldX = (startPlot.x + startPlot.w * 0.5) * targetMap.tileSize;
+      const centerWorldY = (startPlot.y + startPlot.h * 0.5) * targetMap.tileSize;
+      targetMap.camera.x = centerWorldX - (canvas.width * 0.5) / targetMap.camera.zoom;
+      targetMap.camera.y = centerWorldY - (canvas.height * 0.5) / targetMap.camera.zoom;
+      void scale;
+    }
+
+    function initWorld(width, height) {
+      const seed = Math.floor(Math.random() * 900000) + 1000;
+      map = new GameMap(width, height, {
+        tileSize: TILE_SIZE_PX,
+        plotSizeX: PLOT_SIZE,
+        plotSizeY: PLOT_SIZE,
+        seed
+      });
+      populateInitialTrees(map, 'tree', seed + 77);
+
+      engine = new GameEngine();
+      engine.setSpeed(1);
+
+      utilities = new UtilitySystem(map.width, map.height);
+      economy = new EconomySystem(250000);
+
+      selectedLockedPlot = null;
+      statusMessage = `Создан мир ${width}×${height} · Участки по ${PLOT_SIZE}×${PLOT_SIZE}`;
+
+      map.onSelectLockedPlot = (plot, price) => {
+        selectedLockedPlot = plot;
+        statusMessage = `Участок закрыт (${plot.w}×${plot.h}). Выкуп: $${price.toLocaleString('ru-RU')}`;
+        renderHUD();
+      };
+
+      map.onPlaceBuilding = (def, tileX, tileY) => {
+        if (economy.money < def.cost) {
+          statusMessage = `Не хватает денег на «${def.name}» (нужно $${def.cost})`;
+          renderHUD();
+          return;
+        }
+
+        const placed = map.placeBuilding(def, tileX, tileY);
+        if (!placed.ok) {
+          if (placed.lockedPlot) selectedLockedPlot = placed.lockedPlot;
+          statusMessage = placed.reason;
+          renderHUD();
+          return;
+        }
+
+        economy.money -= def.cost;
+        utilities.getOrCreateBuildingState(placed.building.uid, def);
+        selectedLockedPlot = null;
+        statusMessage = '';
+        renderHUD();
+      };
+
+      map.onRemoveBuilding = clickedBuilding => {
+        const def = GameRegistry.getBuilding(clickedBuilding.defId);
+        const removed = map.removeBuilding(clickedBuilding.uid);
+        if (removed) {
+          utilities.buildingState?.delete?.(clickedBuilding.uid);
+          statusMessage = `Убрано: ${def?.name || 'объект'}`;
+          renderHUD();
+        }
+      };
+
+      map.onStateChange = () => renderHUD();
+      map.attachCanvasControls(canvas, () => toolMode);
+      centerCameraOnStart(map);
+
+      engine.on('onDay', () => {
+        utilities.evaluateDay(map);
+        economy.evaluateDay(map, utilities, map);
+        renderHUD();
+      });
+
+      window.CityBuild = { registry: GameRegistry, engine, utilities, economy, map };
+      renderHUD();
+    }
 
     function resizeCanvas() {
       if (!canvas) return;
@@ -137,10 +192,14 @@ function bootstrap() {
     window.addEventListener('resize', resizeCanvas);
     resizeCanvas();
 
+    initWorld(selectedSize.w, selectedSize.h);
+
     function getLivePopulation() {
+      if (!map || !utilities) return 0;
       let pop = 0;
-      for (const inst of world.buildings) {
+      for (const inst of map.buildings) {
         const def = GameRegistry.getBuilding(inst.defId);
+        if (!def || def.isTree) continue;
         const st = utilities.getOrCreateBuildingState(inst.uid, def);
         if (st.status !== 'closed') {
           pop += st.currentResidents || 0;
@@ -149,17 +208,33 @@ function bootstrap() {
       return pop;
     }
 
-    function runDailySimulation() {
-      utilities.evaluateDay(world);
-      economy.evaluateDay(world, utilities, world);
-      renderHUD();
-    }
-
     function renderHUD() {
-      if (!debugPanel) return;
+      if (!debugPanel || !map || !economy || !engine || !utilities) return;
+
+      if (showSizeMenu) {
+        const sizeButtons = WORLD_SIZES
+          .map(sz => {
+            const active = sz.w === selectedSize.w && sz.h === selectedSize.h ? 'active-btn' : '';
+            return `<button type="button" class="build-btn ${active}" data-size="${sz.w}x${sz.h}">${sz.label}</button>`;
+          })
+          .join('');
+
+        debugPanel.innerHTML = `
+          <div class="hud-top">
+            <span><strong>Тестовый выбор размера мира</strong></span>
+            <span>Участок: <strong>32×32</strong> · Первый выкуп: <strong>$200k</strong> (+$20k)</span>
+          </div>
+          <div class="hud-row">${sizeButtons}</div>
+          <div class="hud-row">
+            <button type="button" class="build-btn active-btn" data-start-world="1">Запустить мир ${selectedSize.label}</button>
+          </div>
+        `;
+        return;
+      }
+
       const typesCount = GameRegistry.getAllBuildings().length;
       const resCount = GameRegistry.getAllResources().length;
-      const builtCount = world.buildings.length;
+      const builtCount = map.buildings.length;
       const residents = getLivePopulation();
       const dateStr = typeof engine.getDateLabel === 'function'
         ? engine.getDateLabel()
@@ -169,12 +244,16 @@ function bootstrap() {
       const deltaSign = delta >= 0 ? '+' : '';
       const deltaColor = delta >= 0 ? '#4ade80' : '#f87171';
 
-      const buttonsHtml = GameRegistry.getAllBuildings()
+      const buildButtonsHtml = GameRegistry.getAllBuildings()
         .map(b => {
-          const active = b.id === selectedDefId ? 'active-btn' : '';
+          const active = toolMode.type === 'build' && toolMode.defId === b.id ? 'active-btn' : '';
           return `<button type="button" class="build-btn ${active}" data-def-id="${b.id}">${b.name} ($${b.cost})</button>`;
         })
         .join('');
+
+      const removeActive = toolMode.type === 'remove' ? 'active-btn' : '';
+      const removeBtnHtml = `<button type="button" class="build-btn ${removeActive}" data-tool="remove">Убрать (снести/дерево)</button>`;
+      const sizeMenuBtnHtml = `<button type="button" class="speed-btn" data-open-sizes="1">Размер (${map.width}×${map.height})</button>`;
 
       const speeds = [0, 1, 2, 3, 5];
       const speedHtml = speeds
@@ -185,9 +264,14 @@ function bootstrap() {
         })
         .join('');
 
+      const nextPlotPrice = map.getNextPlotPrice();
+      const plotBtnHtml = selectedLockedPlot && !selectedLockedPlot.unlocked
+        ? `<button type="button" class="build-btn active-btn" data-buy-plot="${selectedLockedPlot.id}">Купить участок #${selectedLockedPlot.id} (32×32) за $${nextPlotPrice.toLocaleString('ru-RU')}</button>`
+        : `<span class="hud-hint">След. участок 32×32: $${nextPlotPrice.toLocaleString('ru-RU')}</span>`;
+
       const msgHtml = statusMessage
         ? `<div class="hud-hint" style="color:#fbbf24;">${statusMessage}</div>`
-        : `<div class="hud-hint">Тап по карте — поставить здание · Спишутся деньги за стройку и пойдёт дневной баланс</div>`;
+        : `<div class="hud-hint">2 пальца — двигать/зумить · 1 тап — поставить или убрать (включая сгенерированные деревья)</div>`;
 
       debugPanel.innerHTML = `
         <div class="hud-top">
@@ -195,10 +279,11 @@ function bootstrap() {
           <span><strong>${dateStr}</strong></span>
           <span>Жителей: <strong>${residents}</strong></span>
           <span>Радость: <strong>${utilities.cityHappiness}%</strong></span>
-          <span>Зданий: <strong>${builtCount}</strong> (${typesCount} тип. / ${resCount} рес.)</span>
+          <span>Объектов: <strong>${builtCount}</strong> (${typesCount} тип. / ${resCount} рес.)</span>
         </div>
-        <div class="hud-row">${speedHtml}</div>
-        <div class="hud-row">${buttonsHtml}</div>
+        <div class="hud-row">${speedHtml}${sizeMenuBtnHtml}</div>
+        <div class="hud-row">${buildButtonsHtml}${removeBtnHtml}</div>
+        <div class="hud-row">${plotBtnHtml}</div>
         ${msgHtml}
       `;
     }
@@ -210,111 +295,82 @@ function bootstrap() {
 
       debugPanel.addEventListener('click', e => {
         e.stopPropagation();
+
+        const sizeBtn = e.target.closest('button[data-size]');
+        if (sizeBtn) {
+          const [w, h] = sizeBtn.dataset.size.split('x').map(Number);
+          selectedSize = WORLD_SIZES.find(s => s.w === w && s.h === h) || { w, h, label: `${w}×${h}` };
+          renderHUD();
+          return;
+        }
+
+        if (e.target.closest('button[data-start-world]')) {
+          showSizeMenu = false;
+          initWorld(selectedSize.w, selectedSize.h);
+          return;
+        }
+
+        if (e.target.closest('button[data-open-sizes]')) {
+          showSizeMenu = true;
+          renderHUD();
+          return;
+        }
+
+        if (e.target.closest('button[data-tool="remove"]')) {
+          toolMode = { type: 'remove', defId: null };
+          statusMessage = 'Режим «Убрать»: тапни по зданию или любому дереву';
+          renderHUD();
+          return;
+        }
+
+        const buyPlotBtn = e.target.closest('button[data-buy-plot]');
+        if (buyPlotBtn && map && economy) {
+          const plotId = Number(buyPlotBtn.dataset.buyPlot);
+          const price = map.getNextPlotPrice();
+          if (economy.money < price) {
+            statusMessage = `Не хватает денег на выкуп участка (нужно $${price.toLocaleString('ru-RU')})`;
+            renderHUD();
+            return;
+          }
+          if (map.unlockPlot(plotId)) {
+            economy.money -= price;
+            selectedLockedPlot = null;
+            statusMessage = `Участок #${plotId} (32×32) открыт за $${price.toLocaleString('ru-RU')}`;
+            renderHUD();
+          }
+          return;
+        }
+
         const buildBtn = e.target.closest('button[data-def-id]');
         if (buildBtn) {
-          selectedDefId = buildBtn.dataset.defId;
+          toolMode = { type: 'build', defId: buildBtn.dataset.defId };
           statusMessage = '';
           renderHUD();
           return;
         }
+
         const speedBtn = e.target.closest('button[data-speed]');
-        if (speedBtn) {
+        if (speedBtn && engine) {
           engine.setSpeed(Number(speedBtn.dataset.speed));
           renderHUD();
         }
       });
     }
 
-    if (canvas) {
-      canvas.addEventListener('click', e => {
-        if (!selectedDefId) return;
-        const def = GameRegistry.getBuilding(selectedDefId);
-        if (!def) return;
-
-        if (economy.money < def.cost) {
-          statusMessage = `Не хватает денег на «${def.name}» (нужно $${def.cost})`;
-          renderHUD();
-          return;
-        }
-
-        const rect = canvas.getBoundingClientRect();
-        const scale = TILE_SIZE_PX * camera.zoom;
-        const tileX = Math.floor((e.clientX - rect.left + camera.x) / scale);
-        const tileY = Math.floor((e.clientY - rect.top + camera.y) / scale);
-
-        const placed = world.placeBuilding(def, tileX, tileY);
-        if (!placed.ok) {
-          statusMessage = placed.reason;
-          renderHUD();
-          return;
-        }
-
-        economy.money -= def.cost;
-        utilities.getOrCreateBuildingState(placed.building.uid, def);
-        statusMessage = '';
-        renderHUD();
-      });
-    }
-
-    engine.on('onDay', () => runDailySimulation());
     GameRegistry.onChange(() => renderHUD());
-    renderHUD();
 
     let lastTime = performance.now();
     function frame(now) {
       const dt = (now - lastTime) / 1000;
       lastTime = now;
 
-      engine.update(dt);
-
-      if (ctx && canvas) {
-        ctx.fillStyle = '#18202c';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        const scale = TILE_SIZE_PX * camera.zoom;
-        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
-        ctx.lineWidth = 1;
-
-        for (let x = 0; x <= world.width; x++) {
-          ctx.beginPath();
-          ctx.moveTo(x * scale, 0);
-          ctx.lineTo(x * scale, world.height * scale);
-          ctx.stroke();
-        }
-        for (let y = 0; y <= world.height; y++) {
-          ctx.beginPath();
-          ctx.moveTo(0, y * scale);
-          ctx.lineTo(world.width * scale, y * scale);
-          ctx.stroke();
-        }
-
-        for (const inst of world.buildings) {
-          const def = GameRegistry.getBuilding(inst.defId);
-          if (!def) continue;
-          const st = utilities.getOrCreateBuildingState(inst.uid, def);
-          ctx.fillStyle = def.color || '#7c8aa6';
-          ctx.fillRect(inst.x * scale, inst.y * scale, def.width * scale, def.height * scale);
-
-          if (st.status === 'half') {
-            ctx.strokeStyle = '#fbbf24';
-            ctx.lineWidth = 2;
-          } else if (st.status === 'closed') {
-            ctx.strokeStyle = '#ef4444';
-            ctx.lineWidth = 2;
-          } else {
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 1;
-          }
-          ctx.strokeRect(inst.x * scale, inst.y * scale, def.width * scale, def.height * scale);
-          ctx.lineWidth = 1;
-        }
-      }
+      if (engine) engine.update(dt);
+      if (map && utilities) map.render(ctx, canvas, utilities);
 
       requestAnimationFrame(frame);
     }
 
     requestAnimationFrame(frame);
-    window.CityBuild = { registry: GameRegistry, engine, utilities, economy, world };
   } catch (err) {
     console.error(err);
     if (debugPanel) {
