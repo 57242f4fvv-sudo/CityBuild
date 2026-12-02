@@ -950,11 +950,11 @@ export class GameMap {
     }
 
     if (!strokeColor) return;
-    ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = lineWidth;
-    const eps = 0.05;
 
-    ctx.beginPath();
+    const snap = v => Math.round(v * 2) / 2;
+    const eps = 0.05;
+    const segments = [];
+
     for (const r of rects) {
       const hasTop = rects.some(o => Math.abs(o.x - r.x) < eps && Math.abs((o.y + o.h) - r.y) < eps);
       const hasBottom = rects.some(o => Math.abs(o.x - r.x) < eps && Math.abs(o.y - (r.y + r.h)) < eps);
@@ -962,23 +962,33 @@ export class GameMap {
       const hasRight = rects.some(o => Math.abs(o.y - r.y) < eps && Math.abs(o.x - (r.x + r.w)) < eps);
 
       if (!hasTop) {
-        ctx.moveTo(r.x, r.y);
-        ctx.lineTo(r.x + r.w, r.y);
+        segments.push({ x1: r.x, y1: r.y, x2: r.x + r.w, y2: r.y });
       }
       if (!hasBottom) {
-        ctx.moveTo(r.x, r.y + r.h);
-        ctx.lineTo(r.x + r.w, r.y + r.h);
+        segments.push({ x1: r.x, y1: r.y + r.h, x2: r.x + r.w, y2: r.y + r.h });
       }
       if (!hasLeft) {
-        ctx.moveTo(r.x, r.y);
-        ctx.lineTo(r.x, r.y + r.h);
+        segments.push({ x1: r.x, y1: r.y, x2: r.x, y2: r.y + r.h });
       }
       if (!hasRight) {
-        ctx.moveTo(r.x + r.w, r.y);
-        ctx.lineTo(r.x + r.w, r.y + r.h);
+        segments.push({ x1: r.x + r.w, y1: r.y, x2: r.x + r.w, y2: r.y + r.h });
       }
     }
+
+    ctx.save();
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = Math.max(1, lineWidth);
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+    ctx.miterLimit = 10;
+
+    ctx.beginPath();
+    for (const s of segments) {
+      ctx.moveTo(snap(s.x1), snap(s.y1));
+      ctx.lineTo(snap(s.x2), snap(s.y2));
+    }
     ctx.stroke();
+    ctx.restore();
   }
 
   render(ctx, canvas, utilitySystem) {
