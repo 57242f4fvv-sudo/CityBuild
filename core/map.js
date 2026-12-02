@@ -181,7 +181,7 @@ export class GameMap {
   getBuildingAtWorldPx(pxX, pxY) {
     for (let i = this.buildings.length - 1; i >= 0; i--) {
       const b = this.buildings[i];
-      if (pxX >= b.pxX && pxX <= b.pxX + b.pxW && pxY >= b.pxY && pxY <= b.pxY + b.pxH) {
+      if (pxX >= b.pxX && pxX < b.pxX + b.pxW && pxY >= b.pxY && pxY < b.pxY + b.pxH) {
         return b;
       }
     }
@@ -229,12 +229,13 @@ export class GameMap {
       }
     }
 
+    const eps = 0.01;
     for (const b of this.buildings) {
       const overlaps =
-        pxX < b.pxX + b.pxW &&
-        pxX + pxW > b.pxX &&
-        pxY < b.pxY + b.pxH &&
-        pxY + pxH > b.pxY;
+        pxX + eps < b.pxX + b.pxW &&
+        pxX + pxW - eps > b.pxX &&
+        pxY + eps < b.pxY + b.pxH &&
+        pxY + pxH - eps > b.pxY;
       if (overlaps) {
         return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð¾Ð±ÑÐµÐºÑÐ¾Ð¼' };
       }
