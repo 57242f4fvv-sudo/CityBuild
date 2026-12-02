@@ -45,6 +45,43 @@ function normalizeDef(rawDef) {
   };
 }
 
+function getTreeCircle(pxX, pxY, pxW, pxH) {
+  const cx = pxX + pxW * 0.5;
+  const cy = pxY + pxH * 0.5;
+  const r = Math.max(1, Math.min(pxW, pxH) * 0.36);
+  return { cx, cy, r };
+}
+
+function circleIntersectsRect(cx, cy, r, rect, eps = 0.01) {
+  const minX = rect.x + eps;
+  const maxX = rect.x + rect.w - eps;
+  const minY = rect.y + eps;
+  const maxY = rect.y + rect.h - eps;
+  if (maxX <= minX || maxY <= minY) return false;
+
+  const closestX = Math.max(minX, Math.min(cx, maxX));
+  const closestY = Math.max(minY, Math.min(cy, maxY));
+  const dx = cx - closestX;
+  const dy = cy - closestY;
+  return dx * dx + dy * dy < r * r;
+}
+
+function circlesIntersect(c1, c2, eps = 0.01) {
+  const dx = c1.cx - c2.cx;
+  const dy = c1.cy - c2.cy;
+  const minDist = Math.max(0, c1.r + c2.r - eps);
+  return dx * dx + dy * dy < minDist * minDist;
+}
+
+function rectsIntersect(r1, r2, eps = 0.01) {
+  return (
+    r1.x + eps < r2.x + r2.w &&
+    r1.x + r1.w - eps > r2.x &&
+    r1.y + eps < r2.y + r2.h &&
+    r1.y + r1.h - eps > r2.y
+  );
+}
+
 export class GameMap {
   constructor(widthCells = 64, heightCells = 64, options = {}) {
     this.width = widthCells;
@@ -236,12 +273,34 @@ export class GameMap {
 
   getBuildingAt(tileX, tileY) {
     if (tileX < 0 || tileY < 0 || tileX >= this.width || tileY >= this.height) return null;
-    return this.grid[tileY * this.width + tileX] || null;
+    const cellInst = this.grid[tileY * this.width + tileX];
+    if (cellInst) {
+      const def = normalizeDef(cellInst.defId);
+      const rects = cellInst.rects || this.getShapeRects(cellInst, cellInst.pxX, cellInst.pxY);
+      const tileRect = { x: tileX * this.tileSize, y: tileY * this.tileSize, w: this.tileSize, h: this.tileSize };
+      if (!def?.isTree && rects.some(r => rectsIntersect(r, tileRect, 0.001))) {
+        return cellInst;
+      }
+    }
+    return this.getBuildingAtWorldPx((tileX + 0.5) * this.tileSize, (tileY + 0.5) * this.tileSize);
   }
 
   getBuildingAtWorldPx(pxX, pxY) {
     for (let i = this.buildings.length - 1; i >= 0; i--) {
       const b = this.buildings[i];
+      const def = normalizeDef(b.defId);
+      if (def?.isTree) {
+        const pxW = b.pxW ?? (def.width || 1) * this.tileSize;
+        const pxH = b.pxH ?? (def.height || 1) * this.tileSize;
+        const circle = b.circle || getTreeCircle(b.pxX, b.pxY, pxW, pxH);
+        const dx = pxX - circle.cx;
+        const dy = pxY - circle.cy;
+        if (dx * dx + dy * dy <= circle.r * circle.r) {
+          return b;
+        }
+        continue;
+      }
+
       const rects = b.rects || this.getShapeRects(b, b.pxX, b.pxY);
       for (const r of rects) {
         if (pxX >= r.x && pxX < r.x + r.w && pxY >= r.y && pxY < r.y + r.h) {
@@ -252,10 +311,38 @@ export class GameMap {
     return null;
   }
 
-  getFootprintCellsFromRects(rects) {
+  getFootprintCellsFromRects(rects, isTree = false, circle = null) {
     const ts = this.tileSize;
     const seen = new Set();
     const cells = [];
+
+    if (isTree && circle) {
+      const minTX = Math.max(0, Math.floor((circle.cx - circle.r) / ts));
+      const maxTX = Math.min(this.width - 1, Math.floor((circle.cx + circle.r - 0.0001) / ts));
+      const minTY = Math.max(0, Math.floor((circle.cy - circle.r) / ts));
+      const maxTY = Math.min(this.height - 1, Math.floor((circle.cy + circle.r - 0.0001) / ts));
+
+      for (let ty = minTY; ty <= maxTY; ty++) {
+        for (let tx = minTX; tx <= maxTX; tx++) {
+          const tileRect = { x: tx * ts, y: ty * ts, w: ts, h: ts };
+          if (circleIntersectsRect(circle.cx, circle.cy, circle.r, tileRect, 0)) {
+            const key = `${tx},${ty}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              cells.push({ x: tx, y: ty });
+            }
+          }
+        }
+      }
+
+      if (cells.length === 0) {
+        const fallbackTX = Math.max(0, Math.min(this.width - 1, Math.floor(circle.cx / ts)));
+        const fallbackTY = Math.max(0, Math.min(this.height - 1, Math.floor(circle.cy / ts)));
+        cells.push({ x: fallbackTX, y: fallbackTY });
+      }
+      return cells;
+    }
+
     for (const r of rects) {
       const minTX = Math.floor(r.x / ts);
       const maxTX = Math.floor((r.x + r.w - 0.0001) / ts);
@@ -263,6 +350,8 @@ export class GameMap {
       const maxTY = Math.floor((r.y + r.h - 0.0001) / ts);
       for (let ty = minTY; ty <= maxTY; ty++) {
         for (let tx = minTX; tx <= maxTX; tx++) {
+          const tileRect = { x: tx * ts, y: ty * ts, w: ts, h: ts };
+          if (!rectsIntersect(r, tileRect, 0.001)) continue;
           const key = `${tx},${ty}`;
           if (!seen.has(key)) {
             seen.add(key);
@@ -276,23 +365,35 @@ export class GameMap {
 
   getFootprintCells(def, pxX, pxY, overridePxW = null, overridePxH = null) {
     const rects = this.getShapeRects(def, pxX, pxY, overridePxW, overridePxH);
-    const cells = this.getFootprintCellsFromRects(rects);
     const pxW = overridePxW ?? def.width * this.tileSize;
     const pxH = overridePxH ?? def.height * this.tileSize;
+    const circle = def?.isTree ? getTreeCircle(pxX, pxY, pxW, pxH) : null;
+    const cells = this.getFootprintCellsFromRects(rects, Boolean(def?.isTree), circle);
     const minTX = Math.floor(pxX / this.tileSize);
     const minTY = Math.floor(pxY / this.tileSize);
-    return { cells, rects, pxW, pxH, minTX, minTY };
+    return { cells, rects, circle, pxW, pxH, minTX, minTY };
   }
 
   canPlaceAtWorldPx(rawDef, pxX, pxY, { ignoreLock = false, overridePxW = null, overridePxH = null } = {}) {
     const def = normalizeDef(rawDef);
     if (!def) return { ok: false, reason: 'ÐÐµ Ð²ÑÐ±ÑÐ°Ð½Ð¾ Ð·Ð´Ð°Ð½Ð¸Ðµ' };
 
-    const { cells, rects, pxW, pxH } = this.getFootprintCells(def, pxX, pxY, overridePxW, overridePxH);
+    const { cells, rects, circle, pxW, pxH } = this.getFootprintCells(def, pxX, pxY, overridePxW, overridePxH);
 
-    for (const r of rects) {
-      if (r.x < 0 || r.y < 0 || r.x + r.w > this.worldWidthPx || r.y + r.h > this.worldHeightPx) {
+    if (def.isTree && circle) {
+      if (
+        circle.cx - circle.r < 0 ||
+        circle.cy - circle.r < 0 ||
+        circle.cx + circle.r > this.worldWidthPx ||
+        circle.cy + circle.r > this.worldHeightPx
+      ) {
         return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÐºÐ°ÑÑÑ' };
+      }
+    } else {
+      for (const r of rects) {
+        if (r.x < 0 || r.y < 0 || r.x + r.w > this.worldWidthPx || r.y + r.h > this.worldHeightPx) {
+          return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÐºÐ°ÑÑÑ' };
+        }
       }
     }
 
@@ -307,15 +408,42 @@ export class GameMap {
 
     const eps = 0.01;
     for (const b of this.buildings) {
+      const bDef = normalizeDef(b.defId);
       const bRects = b.rects || this.getShapeRects(b, b.pxX, b.pxY);
+
+      if (def.isTree && circle) {
+        if (bDef?.isTree) {
+          const bPxW = b.pxW ?? (bDef.width || 1) * this.tileSize;
+          const bPxH = b.pxH ?? (bDef.height || 1) * this.tileSize;
+          const bCircle = b.circle || getTreeCircle(b.pxX, b.pxY, bPxW, bPxH);
+          if (circlesIntersect(circle, bCircle, eps)) {
+            return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð´ÐµÑÐµÐ²Ð¾Ð¼' };
+          }
+        } else {
+          for (const r2 of bRects) {
+            if (circleIntersectsRect(circle.cx, circle.cy, circle.r, r2, eps)) {
+              return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð¾Ð±ÑÐµÐºÑÐ¾Ð¼' };
+            }
+          }
+        }
+        continue;
+      }
+
+      if (bDef?.isTree) {
+        const bPxW = b.pxW ?? (bDef.width || 1) * this.tileSize;
+        const bPxH = b.pxH ?? (bDef.height || 1) * this.tileSize;
+        const bCircle = b.circle || getTreeCircle(b.pxX, b.pxY, bPxW, bPxH);
+        for (const r1 of rects) {
+          if (circleIntersectsRect(bCircle.cx, bCircle.cy, bCircle.r, r1, eps)) {
+            return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÐµÑÐµÐ²Ð¾Ð¼' };
+          }
+        }
+        continue;
+      }
+
       for (const r1 of rects) {
         for (const r2 of bRects) {
-          const overlaps =
-            r1.x + eps < r2.x + r2.w &&
-            r1.x + r1.w - eps > r2.x &&
-            r1.y + eps < r2.y + r2.h &&
-            r1.y + r1.h - eps > r2.y;
-          if (overlaps) {
+          if (rectsIntersect(r1, r2, eps)) {
             return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð¾Ð±ÑÐµÐºÑÐ¾Ð¼' };
           }
         }
@@ -345,12 +473,14 @@ export class GameMap {
       }
     }
 
-    return { ok: true, def, cells, rects, pxW, pxH };
+    return { ok: true, def, cells, rects, circle, pxW, pxH };
   }
 
   _rebuildGrid() {
     this.grid.fill(null);
     for (const inst of this.buildings) {
+      const def = normalizeDef(inst.defId);
+      if (def?.isTree) continue;
       for (const c of inst.cells) {
         if (c.x >= 0 && c.y >= 0 && c.x < this.width && c.y < this.height) {
           this.grid[c.y * this.width + c.x] = inst;
@@ -363,7 +493,7 @@ export class GameMap {
     const check = this.canPlaceAtWorldPx(rawDef, pxX, pxY, options);
     if (!check.ok) return check;
 
-    const { def, cells, rects, pxW, pxH } = check;
+    const { def, cells, rects, circle, pxW, pxH } = check;
     const anchorTileX = Math.floor(pxX / this.tileSize);
     const anchorTileY = Math.floor(pxY / this.tileSize);
     const widthCells = Math.max(1, Math.round(pxW / this.tileSize));
@@ -383,11 +513,14 @@ export class GameMap {
       height: heightCells,
       shapeCells: def.cells.map(c => ({ ...c })),
       rects,
+      circle: circle ? { ...circle } : null,
       cells
     };
 
-    for (const c of inst.cells) {
-      this.grid[c.y * this.width + c.x] = inst;
+    if (!def.isTree) {
+      for (const c of inst.cells) {
+        this.grid[c.y * this.width + c.x] = inst;
+      }
     }
 
     this.buildings.push(inst);
@@ -924,11 +1057,10 @@ export class GameMap {
       }
 
       if (def.isTree) {
-        const cx = pxX + pxW * 0.5;
-        const cy = pxY + pxH * 0.5;
+        const circle = inst.circle || getTreeCircle(pxX, pxY, pxW, pxH);
         ctx.fillStyle = def.color || '#22c55e';
         ctx.beginPath();
-        ctx.arc(cx, cy, Math.min(pxW, pxH) * 0.38, 0, Math.PI * 2);
+        ctx.arc(circle.cx, circle.cy, circle.r, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#14532d';
         ctx.lineWidth = 0.7;
@@ -955,17 +1087,33 @@ export class GameMap {
     if (this.ghost.active && this.ghost.defId) {
       const gDef = normalizeDef(this.ghost.defId);
       if (gDef) {
-        const ghostRects = this.getShapeRects(gDef, this.ghost.worldX, this.ghost.worldY);
         const check = this.canPlaceAtWorldPx(gDef, this.ghost.worldX, this.ghost.worldY);
         ctx.save();
         ctx.globalAlpha = 0.65;
-        this._drawBuildingRects(
-          ctx,
-          ghostRects,
-          check.ok ? '#38bdf8' : '#ef4444',
-          check.ok ? '#e0f2fe' : '#fecaca',
-          1
-        );
+        if (gDef.isTree) {
+          const gCircle = check.circle || getTreeCircle(
+            this.ghost.worldX,
+            this.ghost.worldY,
+            gDef.width * ts,
+            gDef.height * ts
+          );
+          ctx.fillStyle = check.ok ? '#38bdf8' : '#ef4444';
+          ctx.beginPath();
+          ctx.arc(gCircle.cx, gCircle.cy, gCircle.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = check.ok ? '#e0f2fe' : '#fecaca';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        } else {
+          const ghostRects = this.getShapeRects(gDef, this.ghost.worldX, this.ghost.worldY);
+          this._drawBuildingRects(
+            ctx,
+            ghostRects,
+            check.ok ? '#38bdf8' : '#ef4444',
+            check.ok ? '#e0f2fe' : '#fecaca',
+            1
+          );
+        }
         ctx.restore();
       }
     }
@@ -1073,7 +1221,7 @@ export class GameMap {
       const shapeSource = Array.isArray(b.shapeCells) && b.shapeCells.length > 0
         ? { ...def, cells: b.shapeCells }
         : def;
-      const { cells, rects, pxW, pxH } = this.getFootprintCells(shapeSource, pxX, pxY, overridePxW, overridePxH);
+      const { cells, rects, circle, pxW, pxH } = this.getFootprintCells(shapeSource, pxX, pxY, overridePxW, overridePxH);
       const inst = {
         uid: b.uid,
         defId: def.id,
@@ -1088,6 +1236,7 @@ export class GameMap {
         height: b.height ?? Math.max(1, Math.round(pxH / this.tileSize)),
         shapeCells: shapeSource.cells.map(c => ({ ...c })),
         rects,
+        circle: circle ? { ...circle } : null,
         cells
       };
       this.buildings.push(inst);
