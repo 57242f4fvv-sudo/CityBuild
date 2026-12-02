@@ -126,7 +126,6 @@ class Registry {
       icon: raw.icon || null,
       isTree: Boolean(raw.isTree),
 
-      // Геометрия и попиксельный хитбокс (1 блок = TILE_SIZE_PX = 8 px)
       width,
       height,
       pixelWidth: width * TILE_SIZE_PX,
@@ -135,14 +134,12 @@ class Registry {
       shapeCells: cells.map(c => ({ ...c })),
       tileArea,
 
-      // Растягивание области (парки, парковки, зоны выделения)
       resizable: isResizable,
       dragArea: isResizable,
       snapToGrid: raw.snapToGrid !== false,
       maxWidth: Number(raw.maxWidth ?? 32) || 32,
       maxHeight: Number(raw.maxHeight ?? 32) || 32,
 
-      // Экономика и стройка
       cost: Number(raw.cost ?? 100) || 0,
       upkeep: Number(raw.upkeep ?? 0) || 0,
       baseIncome: Number(raw.baseIncome ?? 0) || 0,
@@ -153,17 +150,14 @@ class Registry {
       residentIncome: raw.residentIncome,
       calcProfit: typeof raw.calcProfit === 'function' ? raw.calcProfit : null,
 
-      // Скрытый слой / ограничения постановки
-      layer: raw.layer || 'surface', // 'surface' | 'underground'
+      layer: raw.layer || 'surface',
       requiresDeposit: raw.requiresDeposit || raw.extractor?.depositType || null,
 
-      // Инженерные сети (подача и потребление)
       supply: { ...(raw.supply || {}) },
       needs: { ...(raw.needs || {}) },
       perResidentNeeds: raw.perResidentNeeds ? { ...raw.perResidentNeeds } : null,
       networkConducts: { ...(raw.networkConducts || {}) },
 
-      // Службы, радиусы и пороги открытия по живым жителям
       serviceType: raw.serviceType || null,
       serviceCapacity: raw.serviceCapacity ?? raw.capacity ?? 0,
       serviceRadius: raw.serviceRadius,
@@ -175,7 +169,6 @@ class Registry {
       radiusFactor: raw.radiusFactor ?? 0.8,
       unlockPopulation: Number(raw.unlockPopulation ?? 0) || 0,
 
-      // Склад, добыча, переработка
       storage: raw.storage ? { ...raw.storage } : null,
       extractor: raw.extractor ? { ...raw.extractor } : null,
       refinery: raw.refinery ? { ...raw.refinery } : null
@@ -288,12 +281,12 @@ class Registry {
 
 export const GameRegistry = new Registry();
 
-// Парк с растягиванием области (удерживай палец и тяни)
+// Парк с попиксельным растягиванием области (любой размер в пикселях)
 GameRegistry.registerBuilding({
   id: 'park',
   name: 'Парк',
   category: 'parks',
-  description: 'Растягиваемая парковая зона',
+  description: 'Растягиваемая парковая зона (по пикселям)',
   color: '#22c55e',
   size: '1x1',
   cost: 300,
@@ -301,8 +294,9 @@ GameRegistry.registerBuilding({
   serviceType: 'parks',
   parkRadius: 6,
   resizable: true,
-  maxWidth: 16,
-  maxHeight: 16
+  snapToGrid: false,
+  maxWidth: 32,
+  maxHeight: 32
 });
 
 // Пример здания сложной формы «Н» (в центральные пустые вырезы можно ставить объекты вплотную)
