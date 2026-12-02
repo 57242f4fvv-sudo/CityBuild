@@ -1016,49 +1016,66 @@ export class GameMap {
   _drawBuildingRects(ctx, rects, fillColor, strokeColor, lineWidth = 1) {
     if (!Array.isArray(rects) || rects.length === 0) return;
 
-    // Ð¡Ð¾Ð±Ð¸ÑÐ°ÐµÐ¼ Ð¿Ð¾Ð¿Ð¸ÐºÑÐµÐ»ÑÐ½ÑÑ Ð¼Ð°ÑÐºÑ Ð·Ð´Ð°Ð½Ð¸Ñ, ÑÑÐ¾Ð±Ñ ÐºÐ¾Ð½ÑÑÑ ÑÑÐ» ÑÑÑÐ¾Ð³Ð¾ Ð¿Ð¾ Ð²Ð½ÐµÑÐ½Ð¸Ð¼ Ð¿Ð¸ÐºÑÐµÐ»ÑÐ¼ Ð±ÐµÐ· ÑÐ°Ð·ÑÑÐ²Ð¾Ð² Ð¸ Ð°ÑÑÐµÑÐ°ÐºÑÐ¾Ð² Ð½Ð° ÑÐ³Ð»Ð°Ñ
     const occupied = new Set();
-    const pxRects = [];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
 
     for (const r of rects) {
       const x1 = Math.round(r.x);
       const y1 = Math.round(r.y);
       const x2 = Math.round(r.x + r.w);
       const y2 = Math.round(r.y + r.h);
-      const w = Math.max(1, x2 - x1);
-      const h = Math.max(1, y2 - y1);
-      pxRects.push({ x: x1, y: y1, w, h });
+      if (x1 < minX) minX = x1;
+      if (y1 < minY) minY = y1;
+      if (x2 > maxX) maxX = x2;
+      if (y2 > maxY) maxY = y2;
 
-      if (strokeColor) {
-        for (let py = y1; py < y1 + h; py++) {
-          for (let px = x1; px < x1 + w; px++) {
-            occupied.add(`${px},${py}`);
-          }
+      for (let py = y1; py < y2; py++) {
+        for (let px = x1; px < x2; px++) {
+          occupied.add(`${px},${py}`);
         }
       }
     }
 
+    if (occupied.size === 0) return;
+
+    // Ð¡Ð¿Ð»Ð¾ÑÐ½Ð°Ñ Ð·Ð°Ð»Ð¸Ð²ÐºÐ° ÐµÐ´Ð¸Ð½ÑÐ¼ Ð¿ÑÑÐ¼Ð¾ÑÐ³Ð¾Ð»ÑÐ½Ð¸ÐºÐ¾Ð¼ Ð¿Ð¾ Ð¼Ð°ÑÐºÐµ â Ð½Ð¸ Ð¾Ð´Ð½Ð¾Ð¹ Ð²Ð½ÑÑÑÐµÐ½Ð½ÐµÐ¹ ÑÐµÐ»Ð¸ Ð¼ÐµÐ¶Ð´Ñ ÑÐµÐ³Ð¼ÐµÐ½ÑÐ°Ð¼Ð¸
     ctx.fillStyle = fillColor;
-    for (const r of pxRects) {
-      ctx.fillRect(r.x, r.y, r.w, r.h);
+    for (let py = minY; py < maxY; py++) {
+      let runStart = null;
+      for (let px = minX; px <= maxX; px++) {
+        const has = px < maxX && occupied.has(`${px},${py}`);
+        if (has && runStart === null) {
+          runStart = px;
+        } else if (!has && runStart !== null) {
+          ctx.fillRect(runStart, py, px - runStart, 1);
+          runStart = null;
+        }
+      }
     }
 
     if (!strokeColor) return;
 
-    // ÐÐ½ÑÑÑÐµÐ½Ð½Ð¸Ð¹ 1px Ð¿Ð¸ÐºÑÐµÐ»ÑÐ½ÑÐ¹ ÐºÐ¾Ð½ÑÑÑ: ÑÐ¸ÑÑÐµÑÑÑ ÑÐ¾Ð»ÑÐºÐ¾ Ð¿Ð¾ ÐºÑÐ°Ð¹Ð½Ð¸Ð¼ Ð¿Ð¸ÐºÑÐµÐ»ÑÐ¼ ÑÐ°Ð¼Ð¾Ð¹ ÑÐ¸Ð³ÑÑÑ, Ð½Ðµ Ð²ÑÐ»ÐµÐ·Ð°Ñ Ð½Ð°ÑÑÐ¶Ñ Ð¸ Ð½Ðµ ÑÑÐµÐ´Ð°Ñ ÑÐ³Ð»Ñ
+    // 8-ÑÐ²ÑÐ·Ð½Ð°Ñ Ð¿ÑÐ¾Ð²ÐµÑÐºÐ° ÑÐ¾ÑÐµÐ´ÐµÐ¹: Ð·Ð°ÐºÑÑÐ²Ð°ÐµÑ Ð¸ Ð¿ÑÑÐ¼ÑÐµ ÐºÑÐ°Ñ, Ð¸ Ð²Ð½ÑÑÑÐµÐ½Ð½Ð¸Ðµ ÑÐ³Ð»Ñ Ð±ÑÐºÐ²Ñ Â«ÐÂ»
     ctx.fillStyle = strokeColor;
     for (const key of occupied) {
       const comma = key.indexOf(',');
       const px = Number(key.slice(0, comma));
       const py = Number(key.slice(comma + 1));
 
-      const isEdge =
+      const isBorder =
         !occupied.has(`${px - 1},${py}`) ||
         !occupied.has(`${px + 1},${py}`) ||
         !occupied.has(`${px},${py - 1}`) ||
-        !occupied.has(`${px},${py + 1}`);
+        !occupied.has(`${px},${py + 1}`) ||
+        !occupied.has(`${px - 1},${py - 1}`) ||
+        !occupied.has(`${px + 1},${py - 1}`) ||
+        !occupied.has(`${px - 1},${py + 1}`) ||
+        !occupied.has(`${px + 1},${py + 1}`);
 
-      if (isEdge) {
+      if (isBorder) {
         ctx.fillRect(px, py, 1, 1);
       }
     }
