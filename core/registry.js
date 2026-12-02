@@ -32,12 +32,17 @@ function slugifyName(text, fallback = 'item') {
 function buildCellsFromSize(size, explicitCells) {
   if (Array.isArray(explicitCells) && explicitCells.length > 0) {
     const cells = explicitCells.map(c => ({ x: Number(c.x) || 0, y: Number(c.y) || 0 }));
-    const maxX = Math.max(...cells.map(c => c.x));
-    const maxY = Math.max(...cells.map(c => c.y));
+    const minX = Math.min(...cells.map(c => c.x));
+    const minY = Math.min(...cells.map(c => c.y));
+    const shifted = (minX < 0 || minY < 0)
+      ? cells.map(c => ({ x: c.x - Math.min(0, minX), y: c.y - Math.min(0, minY) }))
+      : cells;
+    const maxX = Math.max(...shifted.map(c => c.x));
+    const maxY = Math.max(...shifted.map(c => c.y));
     return {
-      cells,
-      width: maxX + 1,
-      height: maxY + 1
+      cells: shifted,
+      width: Math.max(1, maxX + 1),
+      height: Math.max(1, maxY + 1)
     };
   }
 
@@ -109,6 +114,7 @@ class Registry {
     const id = this.resolveUniqueId(this.buildings, raw.id, raw.name, 'building');
     const { cells, width, height } = buildCellsFromSize(raw.size, raw.cells);
     const tileArea = cells.length;
+    const isResizable = Boolean(raw.resizable ?? raw.dragArea ?? raw.isArea);
 
     return {
       id,
@@ -118,18 +124,20 @@ class Registry {
       description: raw.description || '',
       color: raw.color || '#7c8aa6',
       icon: raw.icon || null,
+      isTree: Boolean(raw.isTree),
 
-      // Геометрия (1 клетка = 8 px)
+      // Геометрия и попиксельный хитбокс (1 блок = TILE_SIZE_PX = 8 px)
       width,
       height,
       pixelWidth: width * TILE_SIZE_PX,
       pixelHeight: height * TILE_SIZE_PX,
       cells,
+      shapeCells: cells.map(c => ({ ...c })),
       tileArea,
 
       // Растягивание области (парки, парковки, зоны выделения)
-      resizable: Boolean(raw.resizable ?? raw.dragArea ?? raw.isArea),
-      dragArea: Boolean(raw.resizable ?? raw.dragArea ?? raw.isArea),
+      resizable: isResizable,
+      dragArea: isResizable,
       snapToGrid: raw.snapToGrid !== false,
       maxWidth: Number(raw.maxWidth ?? 32) || 32,
       maxHeight: Number(raw.maxHeight ?? 32) || 32,
@@ -156,7 +164,7 @@ class Registry {
       networkConducts: { ...(raw.networkConducts || {}) },
 
       // Службы, радиусы и пороги открытия по живым жителям
-      serviceType: raw.serviceType || null, // 'parks' | 'transport' | 'ambulance' | 'police' | 'education' | 'metro' | 'rail' | 'army'
+      serviceType: raw.serviceType || null,
       serviceCapacity: raw.serviceCapacity ?? raw.capacity ?? 0,
       serviceRadius: raw.serviceRadius,
       parkRadius: raw.parkRadius,
@@ -242,7 +250,6 @@ class Registry {
     return Array.from(this.resources.values());
   }
 
-  // Регистрация плагина целиком (может добавлять здания и ресурсы пачкой)
   registerPlugin(plugin) {
     if (!plugin) return null;
     const pluginId = plugin.id || `plugin_${this.plugins.length + 1}`;
@@ -281,7 +288,7 @@ class Registry {
 
 export const GameRegistry = new Registry();
 
-// Тестовый парк с растягиванием области (удали или настрой под свой вкус после проверки)
+// Парк с растягиванием области (удерживай палец и тяни)
 GameRegistry.registerBuilding({
   id: 'park',
   name: 'Парк',
@@ -296,4 +303,20 @@ GameRegistry.registerBuilding({
   resizable: true,
   maxWidth: 16,
   maxHeight: 16
+});
+
+// Пример здания сложной формы «Н» (в центральные пустые вырезы можно ставить объекты вплотную)
+GameRegistry.registerBuilding({
+  id: 'h_complex',
+  name: 'Комплекс «Н»',
+  category: 'industry',
+  description: 'Здание сложной формы с внутренними вырезами',
+  color: '#60a5fa',
+  cost: 500,
+  upkeep: 15,
+  cells: [
+    { x: 0, y: 0 },                 { x: 2, y: 0 },
+    { x: 0, y: 1 }, { x: 1, y: 1 }, { x: 2, y: 1 },
+    { x: 0, y: 2 },                 { x: 2, y: 2 }
+  ]
 });
