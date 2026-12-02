@@ -127,6 +127,13 @@ class Registry {
       cells,
       tileArea,
 
+      // Растягивание области (парки, парковки, зоны выделения)
+      resizable: Boolean(raw.resizable ?? raw.dragArea ?? raw.isArea),
+      dragArea: Boolean(raw.resizable ?? raw.dragArea ?? raw.isArea),
+      snapToGrid: raw.snapToGrid !== false,
+      maxWidth: Number(raw.maxWidth ?? 32) || 32,
+      maxHeight: Number(raw.maxHeight ?? 32) || 32,
+
       // Экономика и стройка
       cost: Number(raw.cost ?? 100) || 0,
       upkeep: Number(raw.upkeep ?? 0) || 0,
@@ -273,3 +280,20 @@ class Registry {
 }
 
 export const GameRegistry = new Registry();
+
+// Тестовый парк с растягиванием области (удали или настрой под свой вкус после проверки)
+GameRegistry.registerBuilding({
+  id: 'park',
+  name: 'Парк',
+  category: 'parks',
+  description: 'Растягиваемая парковая зона',
+  color: '#22c55e',
+  size: '1x1',
+  cost: 300,
+  upkeep: 10,
+  serviceType: 'parks',
+  parkRadius: 6,
+  resizable: true,
+  maxWidth: 16,
+  maxHeight: 16
+});
