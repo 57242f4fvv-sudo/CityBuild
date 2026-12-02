@@ -1,5 +1,4 @@
-import { GameRegistry } from '../core/registry.js';
-
+import { GameRegistry } from '../../core/registry.js';
 const PIXEL_L_9_5 = [
   { pxX: 0, pxY: 0, pxW: 9, pxH: 5 },
   { pxX: 0, pxY: 5, pxW: 5, pxH: 6 }
