@@ -204,6 +204,7 @@ function bootstrap() {
       return pop;
     }
 
+    let lastHudSignature = '';
     function renderHUD() {
       if (!debugPanel || !map || !economy || !engine || !utilities) return;
 
@@ -272,6 +273,10 @@ function bootstrap() {
         ? `<div class="hud-hint" style="color:#fbbf24;">${statusMessage}</div>`
         : '';
 
+      const sig = `${panelCollapsed ? 1 : 0}|${Math.floor(economy.money)}|${economy.lastDailyDelta || 0}|${dateStr}|${residents}|${utilities.cityHappiness ?? 100}|${engine.speed}|${toolMode.type}:${toolMode.defId || ''}|${map.ghost.rotation || 0}|${selectedLockedPlot?.id ?? ''}|${statusMessage}|${map.width}x${map.height}`;
+      if (sig === lastHudSignature) return;
+      lastHudSignature = sig;
+
       if (panelCollapsed) {
         debugPanel.innerHTML = `
           <div class="hud-top" style="margin-bottom:0;align-items:center;">
@@ -322,6 +327,7 @@ function bootstrap() {
 
         if (e.target.closest('button[data-start-world]')) {
           showSizeMenu = false;
+          lastHudSignature = '';
           initWorld(selectedSize.w, selectedSize.h);
           return;
         }
@@ -340,6 +346,7 @@ function bootstrap() {
 
         if (e.target.closest('button[data-open-sizes]')) {
           showSizeMenu = true;
+          lastHudSignature = '';
           renderHUD();
           return;
         }
