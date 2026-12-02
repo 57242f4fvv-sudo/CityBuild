@@ -216,17 +216,10 @@ export class GameMap {
       return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÐºÐ°ÑÑÑ' };
     }
 
+    // 1. Ð¡Ð½Ð°ÑÐ°Ð»Ð° Ð¿ÑÐ¾Ð²ÐµÑÑÐµÐ¼ Ð´Ð¾ÑÐ¾Ð³Ð¸, Ð·Ð°Ð½ÑÑÑÐµ ÐºÐ»ÐµÑÐºÐ¸ Ð¸ Ð¿ÐµÑÐµÑÐµÑÐµÐ½Ð¸Ñ Ñ Ð¿Ð¾ÑÑÑÐ¾Ð¹ÐºÐ°Ð¼Ð¸
     for (const c of cells) {
       if (c.x < 0 || c.y < 0 || c.x >= this.width || c.y >= this.height) {
         return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÑÐµÑÐºÐ¸' };
-      }
-      if (!ignoreLock && !this.isCellUnlocked(c.x, c.y)) {
-        const plot = this.getPlotAt(c.x, c.y);
-        return {
-          ok: false,
-          reason: `Ð£ÑÐ°ÑÑÐ¾Ðº 32Ã32 Ð·Ð°ÐºÑÑÑ (Ð²ÑÐºÑÐ¿: $${this.getNextPlotPrice().toLocaleString('ru-RU')})`,
-          lockedPlot: plot
-        };
       }
       if (this.hasRoad(c.x, c.y)) {
         return { ok: false, reason: 'ÐÐ° ÐºÐ»ÐµÑÐºÐµ Ð´Ð¾ÑÐ¾Ð³Ð° â ÑÐ½Ð°ÑÐ°Ð»Ð° ÑÐ±ÐµÑÐ¸ ÐµÑ' };
@@ -244,6 +237,20 @@ export class GameMap {
         pxY + pxH > b.pxY;
       if (overlaps) {
         return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð¾Ð±ÑÐµÐºÑÐ¾Ð¼' };
+      }
+    }
+
+    // 2. Ð¢Ð¾Ð»ÑÐºÐ¾ ÐµÑÐ»Ð¸ Ð¼ÐµÑÑÐ¾ ÑÐ²Ð¾Ð±Ð¾Ð´Ð½Ð¾, Ð¿ÑÐ¾Ð²ÐµÑÑÐµÐ¼, Ð½Ðµ Ð·Ð°ÑÐ¾Ð´Ð¸Ñ Ð»Ð¸ Ð¿ÑÑÐ½Ð¾ Ð·Ð°ÑÑÑÐ¾Ð¹ÐºÐ¸ Ð½Ð° Ð·Ð°ÐºÑÑÑÑÐ¹ ÑÑÐ°ÑÑÐ¾Ðº
+    if (!ignoreLock) {
+      for (const c of cells) {
+        if (!this.isCellUnlocked(c.x, c.y)) {
+          const plot = this.getPlotAt(c.x, c.y);
+          return {
+            ok: false,
+            reason: `Ð£ÑÐ°ÑÑÐ¾Ðº 32Ã32 Ð·Ð°ÐºÑÑÑ (Ð²ÑÐºÑÐ¿: $${this.getNextPlotPrice().toLocaleString('ru-RU')})`,
+            lockedPlot: plot
+          };
+        }
       }
     }
 
@@ -327,7 +334,6 @@ export class GameMap {
     if (!canvas) return;
     canvas.style.touchAction = 'none';
 
-    // Ð¡Ð½Ð¸Ð¼Ð°ÐµÐ¼ Ð¾Ð±ÑÐ°Ð±Ð¾ÑÑÐ¸ÐºÐ¸ Ñ canvas Ð¾Ñ ÐÐ®ÐÐÐÐ Ð¿ÑÐµÐ´ÑÐ´ÑÑÐµÐ³Ð¾ ÑÐºÐ·ÐµÐ¼Ð¿Ð»ÑÑÐ° GameMap
     if (canvas.__cityBuildHandlers) {
       const old = canvas.__cityBuildHandlers;
       canvas.removeEventListener('pointerdown', old.onDown);
@@ -515,21 +521,30 @@ export class GameMap {
         return;
       }
 
-      if (plot && !plot.unlocked) {
-        if (this.onSelectLockedPlot) {
-          this.onSelectLockedPlot(plot, this.getNextPlotPrice());
-        }
-        return;
-      }
-
       if (tool.type === 'build' && tool.defId) {
         const def = normalizeDef(tool.defId);
         if (def && this.onPlaceBuilding) {
           const placeX = worldX - (def.width * this.tileSize) * 0.5;
           const placeY = worldY - (def.height * this.tileSize) * 0.5;
-          // ÐÐµÑÐµÐ´Ð°ÑÐ¼ Ð¸ ÑÐ¾ÑÐ½ÑÐµ Ð¼Ð¸ÑÐ¾Ð²ÑÐµ Ð¿Ð¸ÐºÑÐµÐ»Ð¸ (placeX, placeY), Ð¸ ÐºÐ»ÐµÑÐ¾ÑÐ½ÑÐµ (tileX, tileY)
-          // Ð´Ð»Ñ Ð¿Ð¾Ð»Ð½Ð¾Ð¹ ÑÐ¾Ð²Ð¼ÐµÑÑÐ¸Ð¼Ð¾ÑÑÐ¸ ÑÐ¾ ÑÑÐ°ÑÑÐ¼Ð¸ Ð¾Ð±ÑÐ°Ð±Ð¾ÑÑÐ¸ÐºÐ°Ð¼Ð¸ onPlaceBuilding
+          const check = this.canPlaceAtWorldPx(def, placeX, placeY);
+
+          // ÐÑÐ»Ð¸ Ð¼ÐµÑÑÐ¾ Ð·Ð°Ð½ÑÑÐ¾ Ð·Ð´Ð°Ð½Ð¸ÐµÐ¼ Ð¸Ð»Ð¸ Ð´Ð¾ÑÐ¾Ð³Ð¾Ð¹ â Ð½Ðµ Ð¿ÑÐµÐ´Ð»Ð°Ð³Ð°ÐµÐ¼ Ð¿Ð¾ÐºÑÐ¿Ð°ÑÑ ÑÑÐ°ÑÑÐ¾Ðº,
+          // Ð° Ð¿ÐµÑÐµÐ´Ð°ÑÐ¼ Ð² onPlaceBuilding, ÑÑÐ¾Ð±Ñ ÑÑÐ°Ð±Ð¾ÑÐ°Ð»Ð° Ð¿ÑÐ¾Ð²ÐµÑÐºÐ° Ð·Ð°Ð½ÑÑÐ¾ÑÑÐ¸
+          if (!check.ok && check.lockedPlot) {
+            if (this.onSelectLockedPlot) {
+              this.onSelectLockedPlot(check.lockedPlot, this.getNextPlotPrice());
+              return;
+            }
+          }
+
           this.onPlaceBuilding(def, placeX, placeY, tileX, tileY, clickedBuilding);
+        }
+        return;
+      }
+
+      if (plot && !plot.unlocked) {
+        if (this.onSelectLockedPlot) {
+          this.onSelectLockedPlot(plot, this.getNextPlotPrice());
         }
         return;
       }
