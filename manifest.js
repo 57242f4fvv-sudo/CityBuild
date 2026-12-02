@@ -4,7 +4,7 @@ import { UtilitySystem } from './core/utilities.js';
 import { EconomySystem } from './core/economy.js';
 import { GameMap, PLOT_SIZE } from './core/map.js';
 import { WORLD_SIZES, populateInitialTrees } from './core/worldgen.js';
-import './content/buildings/index.js';
+import { registerInitialContent } from './content/buildings/panel_house.js';
 
 const STARTER_CONTENT = {
   id: 'starter_pack',
@@ -100,6 +100,7 @@ function bootstrap() {
 
   try {
     GameRegistry.registerPlugin(STARTER_CONTENT);
+    registerInitialContent(GameRegistry);
 
     let selectedSize = WORLD_SIZES[1];
     let showSizeMenu = true;
