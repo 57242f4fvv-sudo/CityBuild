@@ -5,6 +5,41 @@ export const PLOT_BASE_PRICE = 200000;
 export const PLOT_PRICE_STEP = 20000;
 export const PLOT_SIZE = 32;
 
+function normalizeBuildingDef(def) {
+  if (!def) return null;
+
+  let width = Number(def.width) || 1;
+  let height = Number(def.height) || 1;
+
+  if ((!def.width || !def.height) && typeof def.size === 'string') {
+    const parts = def.size.toLowerCase().split('x').map(Number);
+    if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
+      width = parts[0];
+      height = parts[1];
+    }
+  }
+
+  let cells = Array.isArray(def.cells) && def.cells.length > 0
+    ? def.cells.map(c => ({ x: Number(c.x) || 0, y: Number(c.y) || 0 }))
+    : null;
+
+  if (!cells) {
+    cells = [];
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        cells.push({ x, y });
+      }
+    }
+  }
+
+  return {
+    ...def,
+    width,
+    height,
+    cells
+  };
+}
+
 export class GameMap {
   constructor(width = 64, height = 64, options = {}) {
     this.width = width;
@@ -46,6 +81,11 @@ export class GameMap {
     this.onRemoveBuilding = options.onRemoveBuilding || null;
     this.onSelectLockedPlot = options.onSelectLockedPlot || null;
     this.onStateChange = options.onStateChange || null;
+  }
+
+  resolveDef(defOrId) {
+    const raw = typeof defOrId === 'string' ? GameRegistry.getBuilding(defOrId) : defOrId;
+    return normalizeBuildingDef(raw);
   }
 
   initPlots(stepX = PLOT_SIZE, stepY = PLOT_SIZE) {
@@ -118,7 +158,8 @@ export class GameMap {
     return this.grid[y * this.width + x] || null;
   }
 
-  canPlaceBuilding(def, tileX, tileY, { ignoreLock = false } = {}) {
+  canPlaceBuilding(rawDef, tileX, tileY, { ignoreLock = false } = {}) {
+    const def = this.resolveDef(rawDef);
     if (!def) return { ok: false, reason: 'Не выбрано здание' };
     if (tileX < 0 || tileY < 0 || tileX + def.width > this.width || tileY + def.height > this.height) {
       return { ok: false, reason: 'Выход за границы карты' };
@@ -137,8 +178,9 @@ export class GameMap {
         };
       }
 
-      if (this.grid[gy * this.width + gx]) {
-        return { ok: false, reason: 'Клетки уже заняты' };
+      const existing = this.grid[gy * this.width + gx];
+      if (existing) {
+        return { ok: false, reason: 'Клетка занята' };
       }
     }
 
@@ -152,23 +194,28 @@ export class GameMap {
       }
     }
 
-    return { ok: true };
+    return { ok: true, def };
   }
 
-  placeBuilding(def, tileX, tileY, options = {}) {
-    const check = this.canPlaceBuilding(def, tileX, tileY, options);
+  placeBuilding(rawDef, tileX, tileY, options = {}) {
+    const check = this.canPlaceBuilding(rawDef, tileX, tileY, options);
     if (!check.ok) return check;
 
+    const def = check.def;
     const inst = {
       uid: this.nextUid++,
       defId: def.id,
       x: tileX,
       y: tileY,
+      width: def.width,
+      height: def.height,
       cells: def.cells.map(c => ({ x: c.x, y: c.y }))
     };
 
     for (const c of inst.cells) {
-      this.grid[(inst.y + c.y) * this.width + (inst.x + c.x)] = inst;
+      const gx = inst.x + c.x;
+      const gy = inst.y + c.y;
+      this.grid[gy * this.width + gx] = inst;
     }
 
     this.buildings.push(inst);
@@ -366,7 +413,7 @@ export class GameMap {
       }
 
       if (tool.type === 'build' && tool.defId) {
-        const def = GameRegistry.getBuilding(tool.defId);
+        const def = this.resolveDef(tool.defId);
         if (def && this.onPlaceBuilding) {
           this.onPlaceBuilding(def, tileX, tileY, clickedBuilding);
         }
@@ -455,15 +502,13 @@ export class GameMap {
     }
 
     for (const inst of this.buildings) {
-      const def = GameRegistry.getBuilding(inst.defId);
+      const def = this.resolveDef(inst.defId);
       if (!def) continue;
 
-      if (
-        inst.x + def.width < minX ||
-        inst.x > maxX ||
-        inst.y + def.height < minY ||
-        inst.y > maxY
-      ) {
+      const w = inst.width || def.width || 1;
+      const h = inst.height || def.height || 1;
+
+      if (inst.x + w < minX || inst.x > maxX || inst.y + h < minY || inst.y > maxY) {
         continue;
       }
 
@@ -482,7 +527,7 @@ export class GameMap {
 
       const st = utilitySystem?.getOrCreateBuildingState(inst.uid, def);
       ctx.fillStyle = def.color || '#7c8aa6';
-      ctx.fillRect(inst.x * ts, inst.y * ts, def.width * ts, def.height * ts);
+      ctx.fillRect(inst.x * ts, inst.y * ts, w * ts, h * ts);
 
       if (st?.status === 'half') {
         ctx.strokeStyle = '#fbbf24';
@@ -494,7 +539,7 @@ export class GameMap {
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 0.8;
       }
-      ctx.strokeRect(inst.x * ts, inst.y * ts, def.width * ts, def.height * ts);
+      ctx.strokeRect(inst.x * ts, inst.y * ts, w * ts, h * ts);
     }
 
     const nextPrice = this.getNextPlotPrice();
@@ -559,14 +604,16 @@ export class GameMap {
     this.grid.fill(null);
     this.buildings = [];
     for (const b of (data.buildings || [])) {
-      const def = GameRegistry.getBuilding(b.defId);
+      const def = this.resolveDef(b.defId);
       if (!def) continue;
       const cells = b.cells || def.cells;
       const inst = {
         uid: b.uid,
-        defId: b.defId,
+        defId: def.id,
         x: b.x,
         y: b.y,
+        width: b.width || def.width,
+        height: b.height || def.height,
         cells: cells.map(c => ({ x: c.x, y: c.y }))
       };
       for (const c of inst.cells) {
