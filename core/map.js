@@ -5,52 +5,57 @@ export const PLOT_BASE_PRICE = 200000;
 export const PLOT_PRICE_STEP = 20000;
 export const PLOT_SIZE = 32;
 
-function normalizeBuildingDef(def) {
+function normalizeDef(rawDef) {
+  if (!rawDef) return null;
+  const def = typeof rawDef === 'string' ? GameRegistry.getBuilding(rawDef) : rawDef;
   if (!def) return null;
 
-  let width = Number(def.width) || 1;
-  let height = Number(def.height) || 1;
+  let widthCells = Number(def.width) || 1;
+  let heightCells = Number(def.height) || 1;
 
   if ((!def.width || !def.height) && typeof def.size === 'string') {
     const parts = def.size.toLowerCase().split('x').map(Number);
     if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
-      width = parts[0];
-      height = parts[1];
+      widthCells = parts[0];
+      heightCells = parts[1];
     }
   }
 
-  let cells = Array.isArray(def.cells) && def.cells.length > 0
+  const cells = Array.isArray(def.cells) && def.cells.length > 0
     ? def.cells.map(c => ({ x: Number(c.x) || 0, y: Number(c.y) || 0 }))
-    : null;
-
-  if (!cells) {
-    cells = [];
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        cells.push({ x, y });
-      }
-    }
-  }
+    : (() => {
+        const arr = [];
+        for (let y = 0; y < heightCells; y++) {
+          for (let x = 0; x < widthCells; x++) {
+            arr.push({ x, y });
+          }
+        }
+        return arr;
+      })();
 
   return {
     ...def,
-    width,
-    height,
+    width: widthCells,
+    height: heightCells,
     cells
   };
 }
 
 export class GameMap {
-  constructor(width = 64, height = 64, options = {}) {
-    this.width = width;
-    this.height = height;
+  constructor(widthCells = 64, heightCells = 64, options = {}) {
+    this.width = widthCells;
+    this.height = heightCells;
     this.tileSize = options.tileSize || TILE_SIZE_PX;
+    this.worldWidthPx = this.width * this.tileSize;
+    this.worldHeightPx = this.height * this.tileSize;
+
     this.buildings = [];
     this.nextUid = 1;
 
-    this.grid = new Array(width * height).fill(null);
-    this.deposits = options.deposits || generateDeposits(width, height, options.seed || 42);
-    this.cellPlotId = new Int32Array(width * height).fill(-1);
+    this.grid = new Array(this.width * this.height).fill(null);
+    this.roads = new Uint8Array(this.width * this.height);
+    this.deposits = options.deposits || generateDeposits(this.width, this.height, options.seed || 42);
+    this.cellPlotId = new Int32Array(this.width * this.height).fill(-1);
     this.plots = [];
     this.boughtPlotsCount = 0;
 
@@ -59,9 +64,16 @@ export class GameMap {
     this.camera = {
       x: 0,
       y: 0,
-      zoom: options.initialZoom || (width >= 256 ? 1.2 : 2),
+      zoom: options.initialZoom || (this.width >= 256 ? 1.2 : 2),
       minZoom: 0.35,
       maxZoom: 6
+    };
+
+    this.ghost = {
+      active: false,
+      worldX: 0,
+      worldY: 0,
+      defId: null
     };
 
     this.pointers = new Map();
@@ -75,17 +87,13 @@ export class GameMap {
     };
 
     this._boundCanvasHandlers = null;
+    this._lastTapTime = 0;
 
     this.onSelectBuilding = options.onSelectBuilding || null;
     this.onPlaceBuilding = options.onPlaceBuilding || null;
     this.onRemoveBuilding = options.onRemoveBuilding || null;
     this.onSelectLockedPlot = options.onSelectLockedPlot || null;
     this.onStateChange = options.onStateChange || null;
-  }
-
-  resolveDef(defOrId) {
-    const raw = typeof defOrId === 'string' ? GameRegistry.getBuilding(defOrId) : defOrId;
-    return normalizeBuildingDef(raw);
   }
 
   initPlots(stepX = PLOT_SIZE, stepY = PLOT_SIZE) {
@@ -153,73 +161,138 @@ export class GameMap {
     return true;
   }
 
-  getBuildingAt(x, y) {
-    if (x < 0 || y < 0 || x >= this.width || y >= this.height) return null;
-    return this.grid[y * this.width + x] || null;
+  hasRoad(tileX, tileY) {
+    if (tileX < 0 || tileY < 0 || tileX >= this.width || tileY >= this.height) return false;
+    return this.roads[tileY * this.width + tileX] === 1;
   }
 
-  canPlaceBuilding(rawDef, tileX, tileY, { ignoreLock = false } = {}) {
-    const def = this.resolveDef(rawDef);
-    if (!def) return { ok: false, reason: 'Не выбрано здание' };
-    if (tileX < 0 || tileY < 0 || tileX + def.width > this.width || tileY + def.height > this.height) {
-      return { ok: false, reason: 'Выход за границы карты' };
+  setRoad(tileX, tileY, enabled = true) {
+    if (tileX < 0 || tileY < 0 || tileX >= this.width || tileY >= this.height) return false;
+    if (!this.isCellUnlocked(tileX, tileY)) return false;
+    if (this.grid[tileY * this.width + tileX]) return false;
+    this.roads[tileY * this.width + tileX] = enabled ? 1 : 0;
+    return true;
+  }
+
+  getBuildingAt(tileX, tileY) {
+    if (tileX < 0 || tileY < 0 || tileX >= this.width || tileY >= this.height) return null;
+    return this.grid[tileY * this.width + tileX] || null;
+  }
+
+  getBuildingAtWorldPx(pxX, pxY) {
+    for (let i = this.buildings.length - 1; i >= 0; i--) {
+      const b = this.buildings[i];
+      if (pxX >= b.pxX && pxX <= b.pxX + b.pxW && pxY >= b.pxY && pxY <= b.pxY + b.pxH) {
+        return b;
+      }
+    }
+    const tx = Math.floor(pxX / this.tileSize);
+    const ty = Math.floor(pxY / this.tileSize);
+    return this.getBuildingAt(tx, ty);
+  }
+
+  getFootprintCells(def, pxX, pxY) {
+    const pxW = def.width * this.tileSize;
+    const pxH = def.height * this.tileSize;
+    const minTX = Math.floor(pxX / this.tileSize);
+    const maxTX = Math.floor((pxX + pxW - 0.0001) / this.tileSize);
+    const minTY = Math.floor(pxY / this.tileSize);
+    const maxTY = Math.floor((pxY + pxH - 0.0001) / this.tileSize);
+
+    const cells = [];
+    for (let ty = minTY; ty <= maxTY; ty++) {
+      for (let tx = minTX; tx <= maxTX; tx++) {
+        cells.push({ x: tx, y: ty });
+      }
+    }
+    return { cells, pxW, pxH, minTX, minTY };
+  }
+
+  canPlaceAtWorldPx(rawDef, pxX, pxY, { ignoreLock = false } = {}) {
+    const def = normalizeDef(rawDef);
+    if (!def) return { ok: false, reason: 'ÐÐµ Ð²ÑÐ±ÑÐ°Ð½Ð¾ Ð·Ð´Ð°Ð½Ð¸Ðµ' };
+
+    const { cells, pxW, pxH } = this.getFootprintCells(def, pxX, pxY);
+    if (pxX < 0 || pxY < 0 || pxX + pxW > this.worldWidthPx || pxY + pxH > this.worldHeightPx) {
+      return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÐºÐ°ÑÑÑ' };
     }
 
-    for (const c of def.cells) {
-      const gx = tileX + c.x;
-      const gy = tileY + c.y;
-
-      if (!ignoreLock && !this.isCellUnlocked(gx, gy)) {
-        const plot = this.getPlotAt(gx, gy);
+    for (const c of cells) {
+      if (c.x < 0 || c.y < 0 || c.x >= this.width || c.y >= this.height) {
+        return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÑÐµÑÐºÐ¸' };
+      }
+      if (!ignoreLock && !this.isCellUnlocked(c.x, c.y)) {
+        const plot = this.getPlotAt(c.x, c.y);
         return {
           ok: false,
-          reason: `Участок 32×32 закрыт (выкуп: $${this.getNextPlotPrice().toLocaleString('ru-RU')})`,
+          reason: `Ð£ÑÐ°ÑÑÐ¾Ðº 32Ã32 Ð·Ð°ÐºÑÑÑ (Ð²ÑÐºÑÐ¿: $${this.getNextPlotPrice().toLocaleString('ru-RU')})`,
           lockedPlot: plot
         };
       }
+      if (this.hasRoad(c.x, c.y)) {
+        return { ok: false, reason: 'ÐÐ° ÐºÐ»ÐµÑÐºÐµ Ð´Ð¾ÑÐ¾Ð³Ð° â ÑÐ½Ð°ÑÐ°Ð»Ð° ÑÐ±ÐµÑÐ¸ ÐµÑ' };
+      }
+      if (this.grid[c.y * this.width + c.x]) {
+        return { ok: false, reason: 'ÐÐ»ÐµÑÐºÐ° ÑÐµÑÐºÐ¸ ÑÐ¶Ðµ Ð·Ð°Ð½ÑÑÐ°' };
+      }
+    }
 
-      const existing = this.grid[gy * this.width + gx];
-      if (existing) {
-        return { ok: false, reason: 'Клетка занята' };
+    for (const b of this.buildings) {
+      const overlaps =
+        pxX < b.pxX + b.pxW &&
+        pxX + pxW > b.pxX &&
+        pxY < b.pxY + b.pxH &&
+        pxY + pxH > b.pxY;
+      if (overlaps) {
+        return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð¾Ð±ÑÐµÐºÑÐ¾Ð¼' };
       }
     }
 
     if (def.extractor?.depositType) {
-      const hasDeposit = def.cells.some(c => {
-        const idx = (tileY + c.y) * this.width + (tileX + c.x);
+      const hasDeposit = cells.some(c => {
+        const idx = c.y * this.width + c.x;
         return this.deposits[idx] === def.extractor.depositType;
       });
       if (!hasDeposit) {
-        return { ok: false, reason: `Нужно месторождение (${def.extractor.depositType})` };
+        return { ok: false, reason: `ÐÑÐ¶Ð½Ð¾ Ð¼ÐµÑÑÐ¾ÑÐ¾Ð¶Ð´ÐµÐ½Ð¸Ðµ (${def.extractor.depositType})` };
       }
     }
 
-    return { ok: true, def };
+    return { ok: true, def, cells, pxW, pxH };
   }
 
-  placeBuilding(rawDef, tileX, tileY, options = {}) {
-    const check = this.canPlaceBuilding(rawDef, tileX, tileY, options);
+  placeBuildingAtWorldPx(rawDef, pxX, pxY, options = {}) {
+    const check = this.canPlaceAtWorldPx(rawDef, pxX, pxY, options);
     if (!check.ok) return check;
 
-    const def = check.def;
+    const { def, cells, pxW, pxH } = check;
+    const anchorTileX = Math.floor(pxX / this.tileSize);
+    const anchorTileY = Math.floor(pxY / this.tileSize);
+
     const inst = {
       uid: this.nextUid++,
       defId: def.id,
-      x: tileX,
-      y: tileY,
+      pxX,
+      pxY,
+      pxW,
+      pxH,
+      x: anchorTileX,
+      y: anchorTileY,
       width: def.width,
       height: def.height,
-      cells: def.cells.map(c => ({ x: c.x, y: c.y }))
+      cells
     };
 
     for (const c of inst.cells) {
-      const gx = inst.x + c.x;
-      const gy = inst.y + c.y;
-      this.grid[gy * this.width + gx] = inst;
+      this.grid[c.y * this.width + c.x] = inst;
     }
 
     this.buildings.push(inst);
     return { ok: true, building: inst };
+  }
+
+  placeBuilding(rawDef, tileX, tileY, options = {}) {
+    return this.placeBuildingAtWorldPx(rawDef, tileX * this.tileSize, tileY * this.tileSize, options);
   }
 
   removeBuilding(uid) {
@@ -227,27 +300,28 @@ export class GameMap {
     if (idx === -1) return null;
     const [inst] = this.buildings.splice(idx, 1);
     for (const c of inst.cells) {
-      const gx = inst.x + c.x;
-      const gy = inst.y + c.y;
-      if (this.grid[gy * this.width + gx]?.uid === uid) {
-        this.grid[gy * this.width + gx] = null;
+      if (c.x >= 0 && c.y >= 0 && c.x < this.width && c.y < this.height) {
+        if (this.grid[c.y * this.width + c.x]?.uid === uid) {
+          this.grid[c.y * this.width + c.x] = null;
+        }
       }
     }
     return inst;
   }
 
-  screenToTile(clientX, clientY, canvas) {
+  screenToWorld(clientX, clientY, canvas) {
     const rect = canvas.getBoundingClientRect();
     const scaleX = canvas.width / Math.max(1, rect.width);
     const scaleY = canvas.height / Math.max(1, rect.height);
     const sx = (clientX - rect.left) * scaleX;
     const sy = (clientY - rect.top) * scaleY;
-    const tileScreenSize = this.tileSize * this.camera.zoom;
 
-    return {
-      tileX: Math.floor((sx + this.camera.x * this.camera.zoom) / tileScreenSize),
-      tileY: Math.floor((sy + this.camera.y * this.camera.zoom) / tileScreenSize)
-    };
+    const worldX = sx / this.camera.zoom + this.camera.x;
+    const worldY = sy / this.camera.zoom + this.camera.y;
+    const tileX = Math.floor(worldX / this.tileSize);
+    const tileY = Math.floor(worldY / this.tileSize);
+
+    return { worldX, worldY, tileX, tileY };
   }
 
   attachCanvasControls(canvas, getToolMode) {
@@ -279,6 +353,24 @@ export class GameMap {
       };
     };
 
+    const updateGhostPreview = (clientX, clientY) => {
+      const tool = typeof getToolMode === 'function' ? getToolMode() : { type: 'build', defId: null };
+      if (tool.type !== 'build' || !tool.defId) {
+        this.ghost.active = false;
+        return;
+      }
+      const def = normalizeDef(tool.defId);
+      if (!def) {
+        this.ghost.active = false;
+        return;
+      }
+      const { worldX, worldY } = this.screenToWorld(clientX, clientY, canvas);
+      this.ghost.active = true;
+      this.ghost.defId = def.id;
+      this.ghost.worldX = worldX - (def.width * this.tileSize) * 0.5;
+      this.ghost.worldY = worldY - (def.height * this.tileSize) * 0.5;
+    };
+
     const onDown = e => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       canvas.setPointerCapture?.(e.pointerId);
@@ -292,17 +384,23 @@ export class GameMap {
         this.gesture.lastCenterY = info.cy;
         this.gesture.lastDist = info.dist;
         this.gesture.wasTwoFingerGesture = true;
+        this.ghost.active = false;
         tapHandledForCurrentGesture = true;
       } else {
         this.gesture.mode = 'none';
         this.gesture.movedDistance = 0;
         this.gesture.wasTwoFingerGesture = false;
         tapHandledForCurrentGesture = false;
+        updateGhostPreview(e.clientX, e.clientY);
       }
     };
 
     const onMove = e => {
-      if (!this.pointers.has(e.pointerId)) return;
+      if (!this.pointers.has(e.pointerId)) {
+        if (this.pointers.size === 0) updateGhostPreview(e.clientX, e.clientY);
+        return;
+      }
+
       const prev = this.pointers.get(e.pointerId);
       const dxSingle = e.clientX - prev.x;
       const dySingle = e.clientY - prev.y;
@@ -310,6 +408,7 @@ export class GameMap {
 
       if (this.pointers.size >= 2) {
         const info = getTwoPointersInfo();
+        this.ghost.active = false;
 
         const moveX = info.cx - this.gesture.lastCenterX;
         const moveY = info.cy - this.gesture.lastCenterY;
@@ -345,7 +444,8 @@ export class GameMap {
         tapHandledForCurrentGesture = true;
       } else if (this.pointers.size === 1 && !this.gesture.wasTwoFingerGesture) {
         this.gesture.movedDistance += Math.hypot(dxSingle, dySingle);
-        if (this.gesture.movedDistance > 10) {
+        updateGhostPreview(e.clientX, e.clientY);
+        if (this.gesture.movedDistance > 12) {
           tapHandledForCurrentGesture = true;
         }
       }
@@ -361,7 +461,7 @@ export class GameMap {
         activeTapPointers.has(e.pointerId) &&
         !tapHandledForCurrentGesture &&
         !wasTwoFinger &&
-        moved <= 10;
+        moved <= 12;
 
       this.pointers.delete(e.pointerId);
       activeTapPointers.delete(e.pointerId);
@@ -391,10 +491,15 @@ export class GameMap {
         return;
       }
 
+      const now = performance.now();
+      if (now - this._lastTapTime < 130) {
+        return;
+      }
+      this._lastTapTime = now;
       tapHandledForCurrentGesture = true;
 
-      const { tileX, tileY } = this.screenToTile(e.clientX, e.clientY, canvas);
-      const clickedBuilding = this.getBuildingAt(tileX, tileY);
+      const { worldX, worldY, tileX, tileY } = this.screenToWorld(e.clientX, e.clientY, canvas);
+      const clickedBuilding = this.getBuildingAtWorldPx(worldX, worldY);
       const plot = this.getPlotAt(tileX, tileY);
       const tool = typeof getToolMode === 'function' ? getToolMode() : { type: 'build', defId: null };
 
@@ -413,9 +518,11 @@ export class GameMap {
       }
 
       if (tool.type === 'build' && tool.defId) {
-        const def = this.resolveDef(tool.defId);
+        const def = normalizeDef(tool.defId);
         if (def && this.onPlaceBuilding) {
-          this.onPlaceBuilding(def, tileX, tileY, clickedBuilding);
+          const placeX = worldX - (def.width * this.tileSize) * 0.5;
+          const placeY = worldY - (def.height * this.tileSize) * 0.5;
+          this.onPlaceBuilding(def, placeX, placeY, tileX, tileY, clickedBuilding);
         }
         return;
       }
@@ -484,6 +591,14 @@ export class GameMap {
     }
     ctx.globalAlpha = 1;
 
+    for (let y = minY; y < maxY; y++) {
+      for (let x = minX; x < maxX; x++) {
+        if (this.roads[y * this.width + x] !== 1) continue;
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(x * ts, y * ts, ts, ts);
+      }
+    }
+
     if (this.camera.zoom >= 1.1) {
       ctx.strokeStyle = 'rgba(255,255,255,0.06)';
       ctx.lineWidth = 0.5;
@@ -502,22 +617,29 @@ export class GameMap {
     }
 
     for (const inst of this.buildings) {
-      const def = this.resolveDef(inst.defId);
+      const def = normalizeDef(inst.defId);
       if (!def) continue;
 
-      const w = inst.width || def.width || 1;
-      const h = inst.height || def.height || 1;
+      const pxX = inst.pxX ?? inst.x * ts;
+      const pxY = inst.pxY ?? inst.y * ts;
+      const pxW = inst.pxW ?? def.width * ts;
+      const pxH = inst.pxH ?? def.height * ts;
 
-      if (inst.x + w < minX || inst.x > maxX || inst.y + h < minY || inst.y > maxY) {
+      if (
+        pxX + pxW < minX * ts ||
+        pxX > maxX * ts ||
+        pxY + pxH < minY * ts ||
+        pxY > maxY * ts
+      ) {
         continue;
       }
 
       if (def.isTree) {
-        const cx = (inst.x + 0.5) * ts;
-        const cy = (inst.y + 0.5) * ts;
+        const cx = pxX + pxW * 0.5;
+        const cy = pxY + pxH * 0.5;
         ctx.fillStyle = def.color || '#22c55e';
         ctx.beginPath();
-        ctx.arc(cx, cy, ts * 0.36, 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.min(pxW, pxH) * 0.38, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#14532d';
         ctx.lineWidth = 0.7;
@@ -525,9 +647,9 @@ export class GameMap {
         continue;
       }
 
-      const st = utilitySystem?.getOrCreateBuildingState(inst.uid, def);
+      const st = utilitySystem?.getOrCreateBuildingState?.(inst.uid, def);
       ctx.fillStyle = def.color || '#7c8aa6';
-      ctx.fillRect(inst.x * ts, inst.y * ts, w * ts, h * ts);
+      ctx.fillRect(pxX, pxY, pxW, pxH);
 
       if (st?.status === 'half') {
         ctx.strokeStyle = '#fbbf24';
@@ -539,7 +661,24 @@ export class GameMap {
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 0.8;
       }
-      ctx.strokeRect(inst.x * ts, inst.y * ts, w * ts, h * ts);
+      ctx.strokeRect(pxX, pxY, pxW, pxH);
+    }
+
+    if (this.ghost.active && this.ghost.defId) {
+      const gDef = normalizeDef(this.ghost.defId);
+      if (gDef) {
+        const gW = gDef.width * ts;
+        const gH = gDef.height * ts;
+        const check = this.canPlaceAtWorldPx(gDef, this.ghost.worldX, this.ghost.worldY);
+        ctx.save();
+        ctx.globalAlpha = 0.55;
+        ctx.fillStyle = check.ok ? '#38bdf8' : '#ef4444';
+        ctx.fillRect(this.ghost.worldX, this.ghost.worldY, gW, gH);
+        ctx.strokeStyle = check.ok ? '#e0f2fe' : '#fecaca';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(this.ghost.worldX, this.ghost.worldY, gW, gH);
+        ctx.restore();
+      }
     }
 
     const nextPrice = this.getNextPlotPrice();
@@ -576,6 +715,7 @@ export class GameMap {
       nextUid: this.nextUid,
       boughtPlotsCount: this.boughtPlotsCount,
       buildings: this.buildings.map(b => ({ ...b })),
+      roads: Array.from(this.roads),
       deposits: [...this.deposits],
       unlockedPlots: this.plots.map(p => ({ id: p.id, unlocked: p.unlocked })),
       camera: { ...this.camera }
@@ -588,6 +728,9 @@ export class GameMap {
     this.boughtPlotsCount = data.boughtPlotsCount || 0;
     if (Array.isArray(data.deposits) && data.deposits.length === this.width * this.height) {
       this.deposits = [...data.deposits];
+    }
+    if (Array.isArray(data.roads) && data.roads.length === this.width * this.height) {
+      this.roads = Uint8Array.from(data.roads);
     }
     if (Array.isArray(data.unlockedPlots)) {
       const mapUnlocked = new Map(data.unlockedPlots.map(u => [u.id, u.unlocked]));
@@ -604,23 +747,27 @@ export class GameMap {
     this.grid.fill(null);
     this.buildings = [];
     for (const b of (data.buildings || [])) {
-      const def = this.resolveDef(b.defId);
+      const def = normalizeDef(b.defId);
       if (!def) continue;
-      const cells = b.cells || def.cells;
+      const pxX = b.pxX ?? (b.x || 0) * this.tileSize;
+      const pxY = b.pxY ?? (b.y || 0) * this.tileSize;
+      const { cells, pxW, pxH } = this.getFootprintCells(def, pxX, pxY);
       const inst = {
         uid: b.uid,
         defId: def.id,
-        x: b.x,
-        y: b.y,
-        width: b.width || def.width,
-        height: b.height || def.height,
-        cells: cells.map(c => ({ x: c.x, y: c.y }))
+        pxX,
+        pxY,
+        pxW: b.pxW ?? pxW,
+        pxH: b.pxH ?? pxH,
+        x: b.x ?? Math.floor(pxX / this.tileSize),
+        y: b.y ?? Math.floor(pxY / this.tileSize),
+        width: def.width,
+        height: def.height,
+        cells: b.cells || cells
       };
       for (const c of inst.cells) {
-        const gx = inst.x + c.x;
-        const gy = inst.y + c.y;
-        if (gx >= 0 && gy >= 0 && gx < this.width && gy < this.height) {
-          this.grid[gy * this.width + gx] = inst;
+        if (c.x >= 0 && c.y >= 0 && c.x < this.width && c.y < this.height) {
+          this.grid[c.y * this.width + c.x] = inst;
         }
       }
       this.buildings.push(inst);
