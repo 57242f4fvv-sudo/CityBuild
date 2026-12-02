@@ -21,17 +21,21 @@ function normalizeDef(rawDef) {
     }
   }
 
-  const cells = Array.isArray(def.cells) && def.cells.length > 0
-    ? def.cells.map(c => ({ x: Number(c.x) || 0, y: Number(c.y) || 0 }))
-    : (() => {
-        const arr = [];
-        for (let y = 0; y < heightCells; y++) {
-          for (let x = 0; x < widthCells; x++) {
-            arr.push({ x, y });
-          }
-        }
-        return arr;
-      })();
+  let cells;
+  if (Array.isArray(def.cells) && def.cells.length > 0) {
+    cells = def.cells.map(c => ({ x: Number(c.x) || 0, y: Number(c.y) || 0 }));
+    const maxX = Math.max(...cells.map(c => c.x));
+    const maxY = Math.max(...cells.map(c => c.y));
+    widthCells = Math.max(widthCells, maxX + 1);
+    heightCells = Math.max(heightCells, maxY + 1);
+  } else {
+    cells = [];
+    for (let y = 0; y < heightCells; y++) {
+      for (let x = 0; x < widthCells; x++) {
+        cells.push({ x, y });
+      }
+    }
+  }
 
   return {
     ...def,
@@ -69,7 +73,6 @@ export class GameMap {
       maxZoom: 6
     };
 
-    // ÐÑÐ¸Ð·ÑÐ°Ðº Ð´Ð»Ñ Ð¾Ð´Ð¸Ð½Ð¾ÑÐ½ÑÑ Ð·Ð´Ð°Ð½Ð¸Ð¹ (Ð¿ÐµÑÐµÑÐ°ÑÐ¸Ð» -> Ð¾ÑÐ¿ÑÑÑÐ¸Ð» -> Ð¿Ð¾ÑÑÑÐ¾Ð¸Ð»Ð¾ÑÑ)
     this.ghost = {
       active: false,
       worldX: 0,
@@ -77,7 +80,6 @@ export class GameMap {
       defId: null
     };
 
-    // Ð¡Ð¾ÑÑÐ¾ÑÐ½Ð¸Ðµ ÑÐ°ÑÑÑÐ³Ð¸Ð²Ð°ÐµÐ¼Ð¾Ð¹ Ð¾Ð±Ð»Ð°ÑÑÐ¸ (Ð¿Ð°ÑÐºÐ¸, Ð¿Ð°ÑÐºÐ¾Ð²ÐºÐ¸, Ð·Ð¾Ð½Ñ Ð´Ð¾Ð±ÑÑÐ¸ ÑÑÐ´Ñ)
     this.dragArea = {
       active: false,
       defId: null,
@@ -96,7 +98,7 @@ export class GameMap {
 
     this.pointers = new Map();
     this.gesture = {
-      mode: 'none', // 'none' | 'drag_building' | 'drag_area' | 'pan_zoom'
+      mode: 'none',
       lastCenterX: 0,
       lastCenterY: 0,
       lastDist: 0,
@@ -192,49 +194,97 @@ export class GameMap {
     return true;
   }
 
+  // ÐÐ¾Ð·Ð²ÑÐ°ÑÐ°ÐµÑ ÑÐ¿Ð¸ÑÐ¾Ðº ÑÐµÐ°Ð»ÑÐ½ÑÑ Ð¿Ð¾Ð¿Ð¸ÐºÑÐµÐ»ÑÐ½ÑÑ Ð¿ÑÑÐ¼Ð¾ÑÐ³Ð¾Ð»ÑÐ½Ð¸ÐºÐ¾Ð², Ð¸Ð· ÐºÐ¾ÑÐ¾ÑÑÑ ÑÐ¾ÑÑÐ¾Ð¸Ñ ÑÐ¸Ð³ÑÑÐ°
+  getShapeRects(defOrInst, pxX, pxY, overridePxW = null, overridePxH = null) {
+    const ts = this.tileSize;
+    const shapeCells = Array.isArray(defOrInst?.shapeCells) && defOrInst.shapeCells.length > 0
+      ? defOrInst.shapeCells
+      : (Array.isArray(defOrInst?.cells) && defOrInst.cells.length > 0 && !defOrInst.uid
+          ? defOrInst.cells
+          : null);
+
+    // ÐÑÐ»Ð¸ Ð¾Ð±Ð»Ð°ÑÑÑ ÑÐ°ÑÑÑÐ½ÑÑÐ° (overridePxW / overridePxH) Ð¸Ð»Ð¸ ÑÐ¾ÑÐ¼Ð° Ð½Ðµ Ð·Ð°Ð´Ð°Ð½Ð° â Ð¾Ð´Ð¸Ð½ Ð¿ÑÑÐ¼Ð¾ÑÐ³Ð¾Ð»ÑÐ½Ð¸Ðº
+    if ((overridePxW !== null && overridePxH !== null) || !shapeCells) {
+      const w = overridePxW ?? (defOrInst?.pxW ?? (defOrInst?.width || 1) * ts);
+      const h = overridePxH ?? (defOrInst?.pxH ?? (defOrInst?.height || 1) * ts);
+      return [{ x: pxX, y: pxY, w, h }];
+    }
+
+    // ÐÐ°Ð¶Ð´ÑÐ¹ Ð±Ð»Ð¾Ðº ÑÐ¾ÑÐ¼Ñ (Ð½Ð°Ð¿ÑÐ¸Ð¼ÐµÑ Ð±ÑÐºÐ²Ð° Ð, Ð, Ð) Ð¸Ð¼ÐµÐµÑ ÑÐµÐ°Ð»ÑÐ½ÑÐ¹ ÑÐ°Ð·Ð¼ÐµÑ 1x1 ÑÐ°Ð¹Ð» (8x8 px) Ð² Ð¼Ð¸ÑÐ¾Ð²ÑÑ Ð¿Ð¸ÐºÑÐµÐ»ÑÑ
+    return shapeCells.map(c => ({
+      x: pxX + (Number(c.x) || 0) * ts,
+      y: pxY + (Number(c.y) || 0) * ts,
+      w: ts,
+      h: ts
+    }));
+  }
+
   getBuildingAt(tileX, tileY) {
     if (tileX < 0 || tileY < 0 || tileX >= this.width || tileY >= this.height) return null;
     return this.grid[tileY * this.width + tileX] || null;
   }
 
+  // ÐÐ¾Ð¿Ð°Ð´Ð°Ð½Ð¸Ðµ ÐºÑÑÑÐ¾ÑÐ°/Ð¿Ð°Ð»ÑÑÐ° Ð¿ÑÐ¾Ð²ÐµÑÑÐµÑÑÑ ÑÑÑÐ¾Ð³Ð¾ Ð¿Ð¾ ÑÐµÐ°Ð»ÑÐ½ÑÐ¼ Ð¿Ð¸ÐºÑÐµÐ»ÑÐ¼ ÑÐ¸Ð³ÑÑÑ (Ð¿ÑÑÑÑÐµ Ð²ÑÑÐµÐ·Ñ Ð±ÑÐºÐ²Ñ Ð/Ð Ð¸Ð³Ð½Ð¾ÑÐ¸ÑÑÑÑÑÑ)
   getBuildingAtWorldPx(pxX, pxY) {
     for (let i = this.buildings.length - 1; i >= 0; i--) {
       const b = this.buildings[i];
-      if (pxX >= b.pxX && pxX < b.pxX + b.pxW && pxY >= b.pxY && pxY < b.pxY + b.pxH) {
-        return b;
+      const rects = b.rects || this.getShapeRects(b, b.pxX, b.pxY);
+      for (const r of rects) {
+        if (pxX >= r.x && pxX < r.x + r.w && pxY >= r.y && pxY < r.y + r.h) {
+          return b;
+        }
       }
     }
-    const tx = Math.floor(pxX / this.tileSize);
-    const ty = Math.floor(pxY / this.tileSize);
-    return this.getBuildingAt(tx, ty);
+    return null;
+  }
+
+  // ÐÐ»ÐµÑÐºÐ¸ ÑÐµÑÐºÐ¸ ÐºÐ°ÑÑÑ, ÐºÐ¾ÑÐ¾ÑÑÐµ ÑÐµÐ°Ð»ÑÐ½Ð¾ Ð·Ð°Ð´ÐµÐ²Ð°ÑÑ Ð±Ð»Ð¾ÐºÐ¸ ÑÐ¸Ð³ÑÑÑ
+  getFootprintCellsFromRects(rects) {
+    const ts = this.tileSize;
+    const seen = new Set();
+    const cells = [];
+    for (const r of rects) {
+      const minTX = Math.floor(r.x / ts);
+      const maxTX = Math.floor((r.x + r.w - 0.0001) / ts);
+      const minTY = Math.floor(r.y / ts);
+      const maxTY = Math.floor((r.y + r.h - 0.0001) / ts);
+      for (let ty = minTY; ty <= maxTY; ty++) {
+        for (let tx = minTX; tx <= maxTX; tx++) {
+          const key = `${tx},${ty}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            cells.push({ x: tx, y: ty });
+          }
+        }
+      }
+    }
+    return cells;
   }
 
   getFootprintCells(def, pxX, pxY, overridePxW = null, overridePxH = null) {
+    const rects = this.getShapeRects(def, pxX, pxY, overridePxW, overridePxH);
+    const cells = this.getFootprintCellsFromRects(rects);
     const pxW = overridePxW ?? def.width * this.tileSize;
     const pxH = overridePxH ?? def.height * this.tileSize;
     const minTX = Math.floor(pxX / this.tileSize);
-    const maxTX = Math.floor((pxX + pxW - 0.0001) / this.tileSize);
     const minTY = Math.floor(pxY / this.tileSize);
-    const maxTY = Math.floor((pxY + pxH - 0.0001) / this.tileSize);
-
-    const cells = [];
-    for (let ty = minTY; ty <= maxTY; ty++) {
-      for (let tx = minTX; tx <= maxTX; tx++) {
-        cells.push({ x: tx, y: ty });
-      }
-    }
-    return { cells, pxW, pxH, minTX, minTY };
+    return { cells, rects, pxW, pxH, minTX, minTY };
   }
 
   canPlaceAtWorldPx(rawDef, pxX, pxY, { ignoreLock = false, overridePxW = null, overridePxH = null } = {}) {
     const def = normalizeDef(rawDef);
     if (!def) return { ok: false, reason: 'ÐÐµ Ð²ÑÐ±ÑÐ°Ð½Ð¾ Ð·Ð´Ð°Ð½Ð¸Ðµ' };
 
-    const { cells, pxW, pxH } = this.getFootprintCells(def, pxX, pxY, overridePxW, overridePxH);
-    if (pxX < 0 || pxY < 0 || pxX + pxW > this.worldWidthPx || pxY + pxH > this.worldHeightPx) {
-      return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÐºÐ°ÑÑÑ' };
+    const { cells, rects, pxW, pxH } = this.getFootprintCells(def, pxX, pxY, overridePxW, overridePxH);
+
+    // 1. ÐÑÐ¾Ð²ÐµÑÑÐµÐ¼ Ð³ÑÐ°Ð½Ð¸ÑÑ ÐºÐ°ÑÑÑ ÑÐ¾Ð»ÑÐºÐ¾ Ð¿Ð¾ ÑÐµÐ°Ð»ÑÐ½ÑÐ¼ Ð¿ÑÑÐ¼Ð¾ÑÐ³Ð¾Ð»ÑÐ½Ð¸ÐºÐ°Ð¼ ÑÐ¸Ð³ÑÑÑ
+    for (const r of rects) {
+      if (r.x < 0 || r.y < 0 || r.x + r.w > this.worldWidthPx || r.y + r.h > this.worldHeightPx) {
+        return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÐºÐ°ÑÑÑ' };
+      }
     }
 
+    // 2. ÐÑÐ¾Ð²ÐµÑÑÐµÐ¼ Ð´Ð¾ÑÐ¾Ð³Ð¸ ÑÐ¾Ð»ÑÐºÐ¾ Ð¿Ð¾Ð´ ÑÐµÐ°Ð»ÑÐ½ÑÐ¼Ð¸ Ð±Ð»Ð¾ÐºÐ°Ð¼Ð¸ ÑÐ¸Ð³ÑÑÑ
     for (const c of cells) {
       if (c.x < 0 || c.y < 0 || c.x >= this.width || c.y >= this.height) {
         return { ok: false, reason: 'ÐÑÑÐ¾Ð´ Ð·Ð° Ð³ÑÐ°Ð½Ð¸ÑÑ ÑÐµÑÐºÐ¸' };
@@ -244,18 +294,26 @@ export class GameMap {
       }
     }
 
+    // 3. ÐÐ¾Ð¿Ð¸ÐºÑÐµÐ»ÑÐ½Ð°Ñ Ð¿ÑÐ¾Ð²ÐµÑÐºÐ° Ð¿ÐµÑÐµÑÐµÑÐµÐ½Ð¸Ñ ÐºÐ°Ð¶Ð´Ð¾Ð³Ð¾ ÑÐµÐ°Ð»ÑÐ½Ð¾Ð³Ð¾ Ð±Ð»Ð¾ÐºÐ° Ð½Ð¾Ð²Ð¾Ð³Ð¾ Ð·Ð´Ð°Ð½Ð¸Ñ
+    // Ñ ÑÐµÐ°Ð»ÑÐ½ÑÐ¼Ð¸ Ð±Ð»Ð¾ÐºÐ°Ð¼Ð¸ ÑÐ¶Ðµ ÑÑÐ¾ÑÑÐ¸Ñ Ð·Ð´Ð°Ð½Ð¸Ð¹ (Ð²Ð¿ÑÐ¸ÑÑÐº ÑÐ°Ð·ÑÐµÑÐµÐ½Ð¾!)
     const eps = 0.01;
     for (const b of this.buildings) {
-      const overlaps =
-        pxX + eps < b.pxX + b.pxW &&
-        pxX + pxW - eps > b.pxX &&
-        pxY + eps < b.pxY + b.pxH &&
-        pxY + pxH - eps > b.pxY;
-      if (overlaps) {
-        return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð¾Ð±ÑÐµÐºÑÐ¾Ð¼' };
+      const bRects = b.rects || this.getShapeRects(b, b.pxX, b.pxY);
+      for (const r1 of rects) {
+        for (const r2 of bRects) {
+          const overlaps =
+            r1.x + eps < r2.x + r2.w &&
+            r1.x + r1.w - eps > r2.x &&
+            r1.y + eps < r2.y + r2.h &&
+            r1.y + r1.h - eps > r2.y;
+          if (overlaps) {
+            return { ok: false, reason: 'ÐÐ±Ð»Ð°ÑÑÑ Ð¿ÐµÑÐµÑÐµÐºÐ°ÐµÑÑÑ Ñ Ð´ÑÑÐ³Ð¸Ð¼ Ð¾Ð±ÑÐµÐºÑÐ¾Ð¼' };
+          }
+        }
       }
     }
 
+    // 4. ÐÑÐ¾Ð²ÐµÑÐºÐ° Ð·Ð°ÐºÑÑÑÑÑ ÑÑÐ°ÑÑÐºÐ¾Ð² 32x32 ÑÐ¾Ð»ÑÐºÐ¾ Ð¿Ð¾ ÑÐµÐ°Ð»ÑÐ½Ð¾ Ð·Ð°Ð½ÑÑÑÐ¼ ÐºÐ»ÐµÑÐºÐ°Ð¼
     if (!ignoreLock) {
       for (const c of cells) {
         if (!this.isCellUnlocked(c.x, c.y)) {
@@ -269,6 +327,7 @@ export class GameMap {
       }
     }
 
+    // 5. ÐÑÐ¾Ð²ÐµÑÐºÐ° Ð¼ÐµÑÑÐ¾ÑÐ¾Ð¶Ð´ÐµÐ½Ð¸Ð¹ Ð¿Ð¾Ð´ ÑÐµÐ°Ð»ÑÐ½ÑÐ¼Ð¸ Ð±Ð»Ð¾ÐºÐ°Ð¼Ð¸ Ð´Ð¾Ð±ÑÑÑÐ¸ÐºÐ°
     if (def.extractor?.depositType) {
       const hasDeposit = cells.some(c => {
         const idx = c.y * this.width + c.x;
@@ -279,14 +338,25 @@ export class GameMap {
       }
     }
 
-    return { ok: true, def, cells, pxW, pxH };
+    return { ok: true, def, cells, rects, pxW, pxH };
+  }
+
+  _rebuildGrid() {
+    this.grid.fill(null);
+    for (const inst of this.buildings) {
+      for (const c of inst.cells) {
+        if (c.x >= 0 && c.y >= 0 && c.x < this.width && c.y < this.height) {
+          this.grid[c.y * this.width + c.x] = inst;
+        }
+      }
+    }
   }
 
   placeBuildingAtWorldPx(rawDef, pxX, pxY, options = {}) {
     const check = this.canPlaceAtWorldPx(rawDef, pxX, pxY, options);
     if (!check.ok) return check;
 
-    const { def, cells, pxW, pxH } = check;
+    const { def, cells, rects, pxW, pxH } = check;
     const anchorTileX = Math.floor(pxX / this.tileSize);
     const anchorTileY = Math.floor(pxY / this.tileSize);
     const widthCells = Math.max(1, Math.round(pxW / this.tileSize));
@@ -303,6 +373,8 @@ export class GameMap {
       y: anchorTileY,
       width: widthCells,
       height: heightCells,
+      shapeCells: def.cells.map(c => ({ ...c })),
+      rects,
       cells
     };
 
@@ -330,13 +402,7 @@ export class GameMap {
     const idx = this.buildings.findIndex(b => b.uid === uid);
     if (idx === -1) return null;
     const [inst] = this.buildings.splice(idx, 1);
-    for (const c of inst.cells) {
-      if (c.x >= 0 && c.y >= 0 && c.x < this.width && c.y < this.height) {
-        if (this.grid[c.y * this.width + c.x]?.uid === uid) {
-          this.grid[c.y * this.width + c.x] = null;
-        }
-      }
-    }
+    this._rebuildGrid();
     return inst;
   }
 
@@ -476,7 +542,6 @@ export class GameMap {
       const def = tool?.defId ? normalizeDef(tool.defId) : null;
       const { worldX, worldY } = this.screenToWorld(e.clientX, e.clientY, canvas);
 
-      // ÐÐµÑÐ°Ð½Ð¸ÐºÐ° 2: Ð Ð°ÑÑÑÐ³Ð¸Ð²Ð°ÐµÐ¼Ð°Ñ Ð¾Ð±Ð»Ð°ÑÑÑ Ð¾Ñ ÑÐ¾ÑÐºÐ¸ ÐºÐ°ÑÐ°Ð½Ð¸Ñ Ð´Ð¾ Ð¿Ð°Ð»ÑÑÐ°
       if (isDragAreaTool(tool, def)) {
         this.gesture.mode = 'drag_area';
         this.ghost.active = false;
@@ -491,7 +556,6 @@ export class GameMap {
         return;
       }
 
-      // ÐÐµÑÐ°Ð½Ð¸ÐºÐ° 1: ÐÐ±ÑÑÐ½Ð¾Ðµ Ð·Ð´Ð°Ð½Ð¸Ðµ â Ð¿Ð¾ÑÐ²Ð»ÑÐµÑÑÑ Ð¿Ð¾Ð´ Ð¿Ð°Ð»ÑÑÐµÐ¼, ÑÑÐ½ÐµÑÑÑ Ð¸ ÑÑÐ°Ð²Ð¸ÑÑÑ Ð¿ÑÐ¸ Ð¾ÑÐ¿ÑÑÐºÐ°Ð½Ð¸Ð¸
       if (tool.type === 'build' && def) {
         this.gesture.mode = 'drag_building';
         this.dragArea.active = false;
@@ -633,7 +697,6 @@ export class GameMap {
       const plot = this.getPlotAt(tileX, tileY);
       const tool = typeof getToolMode === 'function' ? getToolMode() : { type: 'build', defId: null };
 
-      // ÐÐ°Ð²ÐµÑÑÐµÐ½Ð¸Ðµ ÐÐµÑÐ°Ð½Ð¸ÐºÐ¸ 2: Ð Ð°ÑÑÑÐ³Ð¸Ð²Ð°ÐµÐ¼Ð°Ñ Ð¾Ð±Ð»Ð°ÑÑÑ
       if (currentMode === 'drag_area' && this.dragArea.active) {
         const def = this.dragArea.defId ? normalizeDef(this.dragArea.defId) : null;
         const rect = {
@@ -651,8 +714,6 @@ export class GameMap {
         if (this.onDragAreaPlace) {
           this.onDragAreaPlace(def, rect, tool);
         } else if (def && this.onPlaceBuilding) {
-          // Ð¤Ð¾Ð»Ð»Ð±ÑÐº: ÐµÑÐ»Ð¸ manifest.js ÐµÑÑ Ð½Ðµ Ð·Ð½Ð°ÐµÑ Ð¿ÑÐ¾ onDragAreaPlace,
-          // ÑÑÐ°Ð²Ð¸Ð¼ ÑÐ°ÑÑÑÐ½ÑÑÑÐ¹ Ð¾Ð±ÑÐµÐºÑ Ð½Ð°Ð¿ÑÑÐ¼ÑÑ Ð¸Ð»Ð¸ Ð¿ÐµÑÐµÐ´Ð°ÑÐ¼ ÐºÐ¾Ð¾ÑÐ´Ð¸Ð½Ð°ÑÑ
           const res = this.placeAreaBuilding(def, rect);
           if (!res.ok && res.lockedPlot && this.onSelectLockedPlot) {
             this.onSelectLockedPlot(res.lockedPlot, this.getNextPlotPrice());
@@ -663,7 +724,6 @@ export class GameMap {
         return;
       }
 
-      // ÐÐ°Ð²ÐµÑÑÐµÐ½Ð¸Ðµ ÐÐµÑÐ°Ð½Ð¸ÐºÐ¸ 1: ÐÐµÑÐµÑÐ°ÑÐ¸Ð» Ð·Ð´Ð°Ð½Ð¸Ðµ Ð¿Ð°Ð»ÑÑÐµÐ¼ -> Ð¾ÑÐ¿ÑÑÑÐ¸Ð» -> ÑÑÐ°Ð²Ð¸ÑÑÑ!
       if (currentMode === 'drag_building' && tool.type === 'build' && tool.defId) {
         const def = normalizeDef(tool.defId);
         const placeX = this.ghost.active
@@ -677,7 +737,6 @@ export class GameMap {
         if (def && this.onPlaceBuilding) {
           const check = this.canPlaceAtWorldPx(def, placeX, placeY);
           if (!check.ok && check.lockedPlot) {
-            // ÐÑÐ»Ð¸ ÑÐ°Ð¿Ð½ÑÐ»Ð¸ Ð½Ð° Ð·Ð°ÐºÑÑÑÑÐ¹ ÑÑÐ°ÑÑÐ¾Ðº (Ð±ÐµÐ· Ð´Ð¾Ð»Ð³Ð¾Ð³Ð¾ ÑÐ°ÑÐºÐ°Ð½Ð¸Ñ) â Ð¿ÑÐµÐ´Ð»Ð°Ð³Ð°ÐµÐ¼ Ð²ÑÐºÑÐ¿
             if (moved <= 14 && this.onSelectLockedPlot) {
               this.onSelectLockedPlot(check.lockedPlot, this.getNextPlotPrice());
             }
@@ -688,7 +747,6 @@ export class GameMap {
         return;
       }
 
-      // ÐÐ±ÑÑÐ½ÑÐ¹ ÐºÐ¾ÑÐ¾ÑÐºÐ¸Ð¹ ÑÐ°Ð¿ Ð´Ð»Ñ ÑÐ´Ð°Ð»ÐµÐ½Ð¸Ñ Ð¸Ð»Ð¸ Ð²ÑÐ±Ð¾ÑÐ° ÑÑÐ°ÑÑÐºÐ°/Ð·Ð´Ð°Ð½Ð¸Ñ
       if (moved > 12) return;
 
       if (tool.type === 'remove') {
@@ -737,6 +795,45 @@ export class GameMap {
     canvas.addEventListener('pointerup', onUp);
     canvas.addEventListener('pointercancel', onUp);
     canvas.addEventListener('wheel', onWheel, { passive: false });
+  }
+
+  _drawBuildingRects(ctx, rects, fillColor, strokeColor, lineWidth = 0.8) {
+    ctx.fillStyle = fillColor;
+    for (const r of rects) {
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+    }
+
+    if (!strokeColor) return;
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = lineWidth;
+    const eps = 0.05;
+
+    // Ð Ð¸ÑÑÐµÐ¼ ÑÐ¾Ð»ÑÐºÐ¾ Ð²Ð½ÐµÑÐ½Ð¸Ðµ ÑÑÐ±ÑÐ° ÑÐ¸Ð³ÑÑÑ (ÑÑÐ¾Ð±Ñ Ð±ÑÐºÐ²Ð° Ð Ð¸Ð»Ð¸ Ð Ð¸Ð¼ÐµÐ»Ð° ÐµÐ´Ð¸Ð½ÑÐ¹ Ð°ÐºÐºÑÑÐ°ÑÐ½ÑÐ¹ ÐºÐ¾Ð½ÑÑÑ)
+    ctx.beginPath();
+    for (const r of rects) {
+      const hasTop = rects.some(o => Math.abs(o.x - r.x) < eps && Math.abs((o.y + o.h) - r.y) < eps);
+      const hasBottom = rects.some(o => Math.abs(o.x - r.x) < eps && Math.abs(o.y - (r.y + r.h)) < eps);
+      const hasLeft = rects.some(o => Math.abs(o.y - r.y) < eps && Math.abs((o.x + o.w) - r.x) < eps);
+      const hasRight = rects.some(o => Math.abs(o.y - r.y) < eps && Math.abs(o.x - (r.x + r.w)) < eps);
+
+      if (!hasTop) {
+        ctx.moveTo(r.x, r.y);
+        ctx.lineTo(r.x + r.w, r.y);
+      }
+      if (!hasBottom) {
+        ctx.moveTo(r.x, r.y + r.h);
+        ctx.lineTo(r.x + r.w, r.y + r.h);
+      }
+      if (!hasLeft) {
+        ctx.moveTo(r.x, r.y);
+        ctx.lineTo(r.x, r.y + r.h);
+      }
+      if (!hasRight) {
+        ctx.moveTo(r.x + r.w, r.y);
+        ctx.lineTo(r.x + r.w, r.y + r.h);
+      }
+    }
+    ctx.stroke();
   }
 
   render(ctx, canvas, utilitySystem) {
@@ -827,42 +924,42 @@ export class GameMap {
         continue;
       }
 
+      const rects = inst.rects || this.getShapeRects(inst, pxX, pxY);
       const st = utilitySystem?.getOrCreateBuildingState?.(inst.uid, def);
-      ctx.fillStyle = def.color || '#7c8aa6';
-      ctx.fillRect(pxX, pxY, pxW, pxH);
 
+      let strokeColor = '#ffffff';
+      let lineWidth = 0.8;
       if (st?.status === 'half') {
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 1.5;
+        strokeColor = '#fbbf24';
+        lineWidth = 1.5;
       } else if (st?.status === 'closed') {
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 1.5;
-      } else {
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 0.8;
+        strokeColor = '#ef4444';
+        lineWidth = 1.5;
       }
-      ctx.strokeRect(pxX, pxY, pxW, pxH);
+
+      this._drawBuildingRects(ctx, rects, def.color || '#7c8aa6', strokeColor, lineWidth);
     }
 
-    // ÐÑÐµÐ´Ð¿ÑÐ¾ÑÐ¼Ð¾ÑÑ Ð¾Ð´Ð¸Ð½Ð¾ÑÐ½Ð¾Ð³Ð¾ Ð·Ð´Ð°Ð½Ð¸Ñ (ÐÐµÑÐ°Ð½Ð¸ÐºÐ° 1)
+    // ÐÑÐµÐ´Ð¿ÑÐ¾ÑÐ¼Ð¾ÑÑ Ð¾Ð´Ð¸Ð½Ð¾ÑÐ½Ð¾Ð³Ð¾ Ð·Ð´Ð°Ð½Ð¸Ñ (Ð²ÐºÐ»ÑÑÐ°Ñ ÑÐ»Ð¾Ð¶Ð½ÑÐµ ÑÐ¾ÑÐ¼Ñ Ð / Ð / Ð)
     if (this.ghost.active && this.ghost.defId) {
       const gDef = normalizeDef(this.ghost.defId);
       if (gDef) {
-        const gW = gDef.width * ts;
-        const gH = gDef.height * ts;
+        const ghostRects = this.getShapeRects(gDef, this.ghost.worldX, this.ghost.worldY);
         const check = this.canPlaceAtWorldPx(gDef, this.ghost.worldX, this.ghost.worldY);
         ctx.save();
         ctx.globalAlpha = 0.65;
-        ctx.fillStyle = check.ok ? '#38bdf8' : '#ef4444';
-        ctx.fillRect(this.ghost.worldX, this.ghost.worldY, gW, gH);
-        ctx.strokeStyle = check.ok ? '#e0f2fe' : '#fecaca';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(this.ghost.worldX, this.ghost.worldY, gW, gH);
+        this._drawBuildingRects(
+          ctx,
+          ghostRects,
+          check.ok ? '#38bdf8' : '#ef4444',
+          check.ok ? '#e0f2fe' : '#fecaca',
+          1
+        );
         ctx.restore();
       }
     }
 
-    // ÐÑÐµÐ´Ð¿ÑÐ¾ÑÐ¼Ð¾ÑÑ ÑÐ°ÑÑÑÐ³Ð¸Ð²Ð°ÐµÐ¼Ð¾Ð¹ Ð¾Ð±Ð»Ð°ÑÑÐ¸ (ÐÐµÑÐ°Ð½Ð¸ÐºÐ° 2)
+    // ÐÑÐµÐ´Ð¿ÑÐ¾ÑÐ¼Ð¾ÑÑ ÑÐ°ÑÑÑÐ³Ð¸Ð²Ð°ÐµÐ¼Ð¾Ð¹ Ð¾Ð±Ð»Ð°ÑÑÐ¸ (Ð¿Ð°ÑÐºÐ¸, Ð¿Ð°ÑÐºÐ¾Ð²ÐºÐ¸, Ð·Ð¾Ð½Ñ Ð²ÑÐ´ÐµÐ»ÐµÐ½Ð¸Ñ)
     if (this.dragArea.active) {
       const dDef = this.dragArea.defId ? normalizeDef(this.dragArea.defId) : null;
       const check = dDef
@@ -963,7 +1060,10 @@ export class GameMap {
       const pxY = b.pxY ?? (b.y || 0) * this.tileSize;
       const overridePxW = b.pxW ?? null;
       const overridePxH = b.pxH ?? null;
-      const { cells, pxW, pxH } = this.getFootprintCells(def, pxX, pxY, overridePxW, overridePxH);
+      const shapeSource = Array.isArray(b.shapeCells) && b.shapeCells.length > 0
+        ? { ...def, cells: b.shapeCells }
+        : def;
+      const { cells, rects, pxW, pxH } = this.getFootprintCells(shapeSource, pxX, pxY, overridePxW, overridePxH);
       const inst = {
         uid: b.uid,
         defId: def.id,
@@ -975,14 +1075,12 @@ export class GameMap {
         y: b.y ?? Math.floor(pxY / this.tileSize),
         width: b.width ?? Math.max(1, Math.round(pxW / this.tileSize)),
         height: b.height ?? Math.max(1, Math.round(pxH / this.tileSize)),
-        cells: b.cells || cells
+        shapeCells: shapeSource.cells.map(c => ({ ...c })),
+        rects,
+        cells
       };
-      for (const c of inst.cells) {
-        if (c.x >= 0 && c.y >= 0 && c.x < this.width && c.y < this.height) {
-          this.grid[c.y * this.width + c.x] = inst;
-        }
-      }
       this.buildings.push(inst);
     }
+    this._rebuildGrid();
   }
 }
