@@ -1013,57 +1013,61 @@ export class GameMap {
     canvas.addEventListener('wheel', onWheel, { passive: false });
   }
 
-  _drawBuildingRects(ctx, rects, fillColor, strokeColor, lineWidth = 0.8) {
-    ctx.fillStyle = fillColor;
+  _drawBuildingRects(ctx, rects, fillColor, strokeColor, lineWidth = 1) {
+    if (!Array.isArray(rects) || rects.length === 0) return;
+
+    // Ð¡Ð¾Ð±Ð¸ÑÐ°ÐµÐ¼ Ð¿Ð¾Ð¿Ð¸ÐºÑÐµÐ»ÑÐ½ÑÑ Ð¼Ð°ÑÐºÑ Ð·Ð´Ð°Ð½Ð¸Ñ, ÑÑÐ¾Ð±Ñ ÐºÐ¾Ð½ÑÑÑ ÑÑÐ» ÑÑÑÐ¾Ð³Ð¾ Ð¿Ð¾ Ð²Ð½ÐµÑÐ½Ð¸Ð¼ Ð¿Ð¸ÐºÑÐµÐ»ÑÐ¼ Ð±ÐµÐ· ÑÐ°Ð·ÑÑÐ²Ð¾Ð² Ð¸ Ð°ÑÑÐµÑÐ°ÐºÑÐ¾Ð² Ð½Ð° ÑÐ³Ð»Ð°Ñ
+    const occupied = new Set();
+    const pxRects = [];
+
     for (const r of rects) {
+      const x1 = Math.round(r.x);
+      const y1 = Math.round(r.y);
+      const x2 = Math.round(r.x + r.w);
+      const y2 = Math.round(r.y + r.h);
+      const w = Math.max(1, x2 - x1);
+      const h = Math.max(1, y2 - y1);
+      pxRects.push({ x: x1, y: y1, w, h });
+
+      if (strokeColor) {
+        for (let py = y1; py < y1 + h; py++) {
+          for (let px = x1; px < x1 + w; px++) {
+            occupied.add(`${px},${py}`);
+          }
+        }
+      }
+    }
+
+    ctx.fillStyle = fillColor;
+    for (const r of pxRects) {
       ctx.fillRect(r.x, r.y, r.w, r.h);
     }
 
     if (!strokeColor) return;
 
-    const snap = v => Math.round(v * 2) / 2;
-    const eps = 0.05;
-    const segments = [];
+    // ÐÐ½ÑÑÑÐµÐ½Ð½Ð¸Ð¹ 1px Ð¿Ð¸ÐºÑÐµÐ»ÑÐ½ÑÐ¹ ÐºÐ¾Ð½ÑÑÑ: ÑÐ¸ÑÑÐµÑÑÑ ÑÐ¾Ð»ÑÐºÐ¾ Ð¿Ð¾ ÐºÑÐ°Ð¹Ð½Ð¸Ð¼ Ð¿Ð¸ÐºÑÐµÐ»ÑÐ¼ ÑÐ°Ð¼Ð¾Ð¹ ÑÐ¸Ð³ÑÑÑ, Ð½Ðµ Ð²ÑÐ»ÐµÐ·Ð°Ñ Ð½Ð°ÑÑÐ¶Ñ Ð¸ Ð½Ðµ ÑÑÐµÐ´Ð°Ñ ÑÐ³Ð»Ñ
+    ctx.fillStyle = strokeColor;
+    for (const key of occupied) {
+      const comma = key.indexOf(',');
+      const px = Number(key.slice(0, comma));
+      const py = Number(key.slice(comma + 1));
 
-    for (const r of rects) {
-      const hasTop = rects.some(o => Math.abs(o.x - r.x) < eps && Math.abs((o.y + o.h) - r.y) < eps);
-      const hasBottom = rects.some(o => Math.abs(o.x - r.x) < eps && Math.abs(o.y - (r.y + r.h)) < eps);
-      const hasLeft = rects.some(o => Math.abs(o.y - r.y) < eps && Math.abs((o.x + o.w) - r.x) < eps);
-      const hasRight = rects.some(o => Math.abs(o.y - r.y) < eps && Math.abs(o.x - (r.x + r.w)) < eps);
+      const isEdge =
+        !occupied.has(`${px - 1},${py}`) ||
+        !occupied.has(`${px + 1},${py}`) ||
+        !occupied.has(`${px},${py - 1}`) ||
+        !occupied.has(`${px},${py + 1}`);
 
-      if (!hasTop) {
-        segments.push({ x1: r.x, y1: r.y, x2: r.x + r.w, y2: r.y });
-      }
-      if (!hasBottom) {
-        segments.push({ x1: r.x, y1: r.y + r.h, x2: r.x + r.w, y2: r.y + r.h });
-      }
-      if (!hasLeft) {
-        segments.push({ x1: r.x, y1: r.y, x2: r.x, y2: r.y + r.h });
-      }
-      if (!hasRight) {
-        segments.push({ x1: r.x + r.w, y1: r.y, x2: r.x + r.w, y2: r.y + r.h });
+      if (isEdge) {
+        ctx.fillRect(px, py, 1, 1);
       }
     }
-
-    ctx.save();
-    ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = Math.max(1, lineWidth);
-    ctx.lineCap = 'square';
-    ctx.lineJoin = 'miter';
-    ctx.miterLimit = 10;
-
-    ctx.beginPath();
-    for (const s of segments) {
-      ctx.moveTo(snap(s.x1), snap(s.y1));
-      ctx.lineTo(snap(s.x2), snap(s.y2));
-    }
-    ctx.stroke();
-    ctx.restore();
   }
 
   render(ctx, canvas, utilitySystem) {
     if (!ctx || !canvas) return;
 
+    ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = '#131923';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
