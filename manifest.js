@@ -24,6 +24,7 @@ const STARTER_CONTENT = {
       color: '#22c55e'
     },
     {
+      id: 'house',
       name: 'Частный дом',
       category: 'residential',
       size: '2x2',
@@ -36,6 +37,7 @@ const STARTER_CONTENT = {
       perResidentNeeds: { water: 120, electricity: 4, sewage: 100, internet: 15 }
     },
     {
+      id: 'water_tower',
       name: 'Водонапорная башня',
       category: 'utilities',
       size: '2x2',
@@ -46,6 +48,7 @@ const STARTER_CONTENT = {
       needs: { electricity: 40 }
     },
     {
+      id: 'generator',
       name: 'Дизель-генератор',
       category: 'utilities',
       size: '2x2',
@@ -55,6 +58,7 @@ const STARTER_CONTENT = {
       supply: { electricity: 1200 }
     },
     {
+      id: 'park',
       name: 'Сквер',
       category: 'parks',
       size: '2x2',
@@ -66,6 +70,7 @@ const STARTER_CONTENT = {
       needs: { water: 80, electricity: 10 }
     },
     {
+      id: 'ambulance_station',
       name: 'Станция скорой помощи',
       category: 'services',
       size: '3x2',
@@ -102,16 +107,6 @@ function bootstrap() {
 
     let utilities = null;
     let economy = null;
-    let lastActionTimestamp = 0;
-
-    function isDuplicateAction() {
-      const now = performance.now();
-      if (now - lastActionTimestamp < 120) {
-        return true;
-      }
-      lastActionTimestamp = now;
-      return false;
-    }
 
     function resizeCanvas() {
       if (!canvas) return;
@@ -145,25 +140,22 @@ function bootstrap() {
       economy = new EconomySystem(250000);
 
       selectedLockedPlot = null;
-      statusMessage = `Создан мир ${width}×${height} · Участки по ${PLOT_SIZE}×${PLOT_SIZE}`;
+      statusMessage = `Мир ${width}×${height} · Попиксельная стройка + сетка клеток для дорог и подсчётов`;
 
       map.onSelectLockedPlot = (plot, price) => {
-        if (isDuplicateAction()) return;
         selectedLockedPlot = plot;
         statusMessage = `Участок закрыт (${plot.w}×${plot.h}). Выкуп: $${price.toLocaleString('ru-RU')}`;
         renderHUD();
       };
 
-      map.onPlaceBuilding = (def, tileX, tileY) => {
-        if (isDuplicateAction()) return;
-
+      map.onPlaceBuilding = (def, placeX, placeY) => {
         if (economy.money < def.cost) {
           statusMessage = `Не хватает денег на «${def.name}» (нужно $${def.cost})`;
           renderHUD();
           return;
         }
 
-        const placed = map.placeBuilding(def, tileX, tileY);
+        const placed = map.placeBuildingAtWorldPx(def, placeX, placeY);
         if (!placed.ok) {
           if (placed.lockedPlot) selectedLockedPlot = placed.lockedPlot;
           statusMessage = placed.reason;
@@ -172,14 +164,13 @@ function bootstrap() {
         }
 
         economy.money -= def.cost;
-        utilities.getOrCreateBuildingState(placed.building.uid, def);
+        utilities.getOrCreateBuildingState?.(placed.building.uid, def);
         selectedLockedPlot = null;
         statusMessage = '';
         renderHUD();
       };
 
       map.onRemoveBuilding = clickedBuilding => {
-        if (isDuplicateAction()) return;
         const def = GameRegistry.getBuilding(clickedBuilding.defId);
         const removed = map.removeBuilding(clickedBuilding.uid);
         if (removed) {
@@ -199,8 +190,8 @@ function bootstrap() {
 
     engine.on('onDay', () => {
       if (!map || !utilities || !economy) return;
-      utilities.evaluateDay(map);
-      economy.evaluateDay(map, utilities, map);
+      utilities.evaluateDay?.(map);
+      economy.evaluateDay?.(map, utilities, map);
       renderHUD();
     });
 
@@ -214,9 +205,9 @@ function bootstrap() {
       for (const inst of map.buildings) {
         const def = GameRegistry.getBuilding(inst.defId);
         if (!def || def.isTree) continue;
-        const st = utilities.getOrCreateBuildingState(inst.uid, def);
-        if (st.status !== 'closed') {
-          pop += st.currentResidents || 0;
+        const st = utilities.getOrCreateBuildingState?.(inst.uid, def);
+        if (st?.status !== 'closed') {
+          pop += st?.currentResidents || 0;
         }
       }
       return pop;
@@ -285,14 +276,14 @@ function bootstrap() {
 
       const msgHtml = statusMessage
         ? `<div class="hud-hint" style="color:#fbbf24;">${statusMessage}</div>`
-        : `<div class="hud-hint">2 пальца — двигать/зумить · 1 тап — поставить или убрать (включая сгенерированные деревья)</div>`;
+        : `<div class="hud-hint">Плавное наведение в пикселях · 2 пальца — двигать/зумить · 1 тап — поставить/убрать</div>`;
 
       debugPanel.innerHTML = `
         <div class="hud-top">
           <span><strong>$${Math.floor(economy.money).toLocaleString('ru-RU')}</strong> <small style="color:${deltaColor};">(${deltaSign}$${delta}/сут)</small></span>
           <span><strong>${dateStr}</strong></span>
           <span>Жителей: <strong>${residents}</strong></span>
-          <span>Радость: <strong>${utilities.cityHappiness}%</strong></span>
+          <span>Радость: <strong>${utilities.cityHappiness ?? 100}%</strong></span>
           <span>Объектов: <strong>${builtCount}</strong> (${typesCount} тип. / ${resCount} рес.)</span>
         </div>
         <div class="hud-row">${speedHtml}${sizeMenuBtnHtml}</div>
@@ -332,6 +323,7 @@ function bootstrap() {
 
         if (e.target.closest('button[data-tool="remove"]')) {
           toolMode = { type: 'remove', defId: null };
+          if (map) map.ghost.active = false;
           statusMessage = 'Режим «Убрать»: тапни по зданию или любому дереву';
           renderHUD();
           return;
