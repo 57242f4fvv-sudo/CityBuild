@@ -22,7 +22,7 @@ export function generateDeposits(width, height, seed = 1337) {
     return state / 4294967296;
   };
 
-  const clusterCount = Math.max(4, Math.floor((width * height) / 140));
+  const clusterCount = Math.max(4, Math.min(260, Math.floor((width * height) / 180)));
 
   for (let i = 0; i < clusterCount; i++) {
     const res = resources[Math.floor(rand() * resources.length)];
@@ -56,25 +56,59 @@ export function populateInitialTrees(map, treeDefId = 'tree', seed = 9001) {
     return state / 4294967296;
   };
 
+  const ts = map.tileSize || 8;
+  const pxW = (treeDef.width || 1) * ts;
+  const pxH = (treeDef.height || 1) * ts;
   const totalCells = map.width * map.height;
-  const groveCount = Math.max(2, Math.min(180, Math.floor(totalCells / 260)));
 
-  for (let g = 0; g < groveCount; g++) {
+  // Ограничиваем число стартовых деревьев на больших мирах, чтобы не перегружать рендер и память
+  const maxTrees = Math.min(450, Math.max(12, Math.floor(totalCells / 280)));
+  const groveCount = Math.max(2, Math.min(90, Math.floor(maxTrees / 6)));
+  const usedTreeCells = new Uint8Array(totalCells);
+
+  let placedCount = 0;
+
+  for (let g = 0; g < groveCount && placedCount < maxTrees; g++) {
     const gx = Math.floor(rand() * map.width);
     const gy = Math.floor(rand() * map.height);
     const spread = 2 + Math.floor(rand() * 4);
-    const tries = 6 + Math.floor(rand() * 10);
+    const tries = 6 + Math.floor(rand() * 8);
 
-    for (let t = 0; t < tries; t++) {
+    for (let t = 0; t < tries && placedCount < maxTrees; t++) {
       const tx = gx + Math.floor((rand() * 2 - 1) * spread);
       const ty = gy + Math.floor((rand() * 2 - 1) * spread);
       if (rand() < 0.35) continue;
+      if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) continue;
 
       const idx = ty * map.width + tx;
-      if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) continue;
-      if (map.deposits[idx]) continue;
+      if (usedTreeCells[idx] || map.deposits[idx] || map.roads[idx] === 1 || map.grid[idx]) continue;
 
-      map.placeBuilding(treeDef, tx, ty, { ignoreLock: true });
+      usedTreeCells[idx] = 1;
+      const pxX = tx * ts;
+      const pxY = ty * ts;
+      const cx = pxX + pxW * 0.5;
+      const cy = pxY + pxH * 0.5;
+      const r = Math.max(1, Math.min(pxW, pxH) * 0.36);
+
+      map.buildings.push({
+        uid: map.nextUid++,
+        defId: treeDef.id,
+        rotation: 0,
+        isAreaInst: false,
+        pxX,
+        pxY,
+        pxW,
+        pxH,
+        x: tx,
+        y: ty,
+        width: treeDef.width || 1,
+        height: treeDef.height || 1,
+        shapeCells: [{ x: 0, y: 0 }],
+        rects: [{ x: pxX, y: pxY, w: pxW, h: pxH }],
+        circle: { cx, cy, r },
+        cells: [{ x: tx, y: ty }]
+      });
+      placedCount += 1;
     }
   }
 }
