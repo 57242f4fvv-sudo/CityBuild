@@ -90,7 +90,7 @@ function bootstrap() {
   try {
     GameRegistry.registerPlugin(STARTER_CONTENT);
 
-    let selectedSize = WORLD_SIZES[1]; // 64×64 по умолчанию
+    let selectedSize = WORLD_SIZES[1];
     let showSizeMenu = true;
     let toolMode = { type: 'build', defId: 'tree' };
     let selectedLockedPlot = null;
@@ -100,17 +100,23 @@ function bootstrap() {
     let engine = null;
     let utilities = null;
     let economy = null;
+    let dayListenerAttached = false;
+
+    function resizeCanvas() {
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.max(1, Math.round(rect.width || window.innerWidth));
+      canvas.height = Math.max(1, Math.round(rect.height || window.innerHeight));
+    }
 
     function centerCameraOnStart(targetMap) {
       if (!canvas || !targetMap) return;
       const startPlot = targetMap.plots.find(p => p.unlocked) || targetMap.plots[0];
       if (!startPlot) return;
-      const scale = targetMap.tileSize * targetMap.camera.zoom;
       const centerWorldX = (startPlot.x + startPlot.w * 0.5) * targetMap.tileSize;
       const centerWorldY = (startPlot.y + startPlot.h * 0.5) * targetMap.tileSize;
       targetMap.camera.x = centerWorldX - (canvas.width * 0.5) / targetMap.camera.zoom;
       targetMap.camera.y = centerWorldY - (canvas.height * 0.5) / targetMap.camera.zoom;
-      void scale;
     }
 
     function initWorld(width, height) {
@@ -174,6 +180,9 @@ function bootstrap() {
       map.attachCanvasControls(canvas, () => toolMode);
       centerCameraOnStart(map);
 
+      if (!dayListenerAttached) {
+        dayListenerAttached = true;
+      }
       engine.on('onDay', () => {
         utilities.evaluateDay(map);
         economy.evaluateDay(map, utilities, map);
@@ -184,14 +193,8 @@ function bootstrap() {
       renderHUD();
     }
 
-    function resizeCanvas() {
-      if (!canvas) return;
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
-    }
     window.addEventListener('resize', resizeCanvas);
     resizeCanvas();
-
     initWorld(selectedSize.w, selectedSize.h);
 
     function getLivePopulation() {
