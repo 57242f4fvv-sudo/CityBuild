@@ -207,6 +207,9 @@ function bootstrap() {
     function renderHUD() {
       if (!debugPanel || !map || !economy || !engine || !utilities) return;
 
+      const buildRow = debugPanel.querySelector('[data-build-scroll]');
+      const prevScrollLeft = buildRow ? buildRow.scrollLeft : 0;
+
       if (showSizeMenu) {
         const sizeButtons = WORLD_SIZES
           .map(sz => {
@@ -228,9 +231,6 @@ function bootstrap() {
         return;
       }
 
-      const typesCount = GameRegistry.getAllBuildings().length;
-      const resCount = GameRegistry.getAllResources().length;
-      const builtCount = map.buildings.length;
       const residents = getLivePopulation();
       const dateStr = typeof engine.getDateLabel === 'function'
         ? engine.getDateLabel()
@@ -293,10 +293,15 @@ function bootstrap() {
           ${collapseBtnHtml}
         </div>
         <div class="hud-row">${speedHtml}${rotateBtnHtml}${sizeMenuBtnHtml}${removeBtnHtml}</div>
-        <div class="hud-row" style="flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px;">${buildButtonsHtml}</div>
+        <div class="hud-row" data-build-scroll="1" style="flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px;">${buildButtonsHtml}</div>
         <div class="hud-row" style="margin-bottom:0;align-items:center;">${plotBtnHtml}</div>
         ${msgHtml}
       `;
+
+      const newBuildRow = debugPanel.querySelector('[data-build-scroll]');
+      if (newBuildRow && prevScrollLeft > 0) {
+        newBuildRow.scrollLeft = prevScrollLeft;
+      }
     }
 
     if (debugPanel) {
